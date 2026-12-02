@@ -1,0 +1,45 @@
+{
+  "name": "[AAB test] Playground automated IP blocking",
+  "type": "application_security",
+  "isEnabled": true,
+  "hasExtendedTitle": true,
+  "message": "Automated IP blocking test rule for the Datadog Security Playground. Triggers a 15-minute IP block when security scanner attack attempts exceed the threshold for playground-app or appsec-dogfooding-api-*.",
+  "tags": [
+    "purpose:aab-e2e-test"
+  ],
+  "filters": [],
+  "queries": [
+    {
+      "name": "a",
+      "query": "service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner",
+      "aggregation": "count",
+      "groupByFields": [
+        "@http.client_ip"
+      ],
+      "distinctFields": [],
+      "hasOptionalGroupByFields": false
+    }
+  ],
+  "cases": [
+    {
+      "name": "Block scanner IP",
+      "status": "low",
+      "condition": "a > 5",
+      "notifications": [],
+      "actions": [
+        {
+          "type": "block_ip",
+          "options": {
+            "duration": 900
+          }
+        }
+      ]
+    }
+  ],
+  "options": {
+    "detectionMethod": "threshold",
+    "evaluationWindow": 60,
+    "keepAlive": 300,
+    "maxSignalDuration": 900
+  }
+}

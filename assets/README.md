@@ -21,6 +21,11 @@ This directory contains the assets used by the different detonation scenarios of
 - **`langflow-rce/`** : Contains the CVE-2025-3248 PoC used by the `scenarios/langflow-rce/` scenario
   - `CVE-2025-3248.py` : Langflow unauthenticated RCE PoC (vendored from verylazytech/EQST, with a `--quiet` flag added for the chained driver). Exploits `POST /api/v1/validate/code` on Langflow < 1.3.0
 
+- **`aap-blocking/`** : Contains the custom Datadog AAP automated IP blocking detection rule and lifecycle scripts
+  - `backend-rule.json` : Security Monitoring v2 `application_security` rule with 15-minute `block_ip` action
+  - `create-rule.sh` : Idempotent script to create or update the rule via the Datadog API
+  - `delete-rule.sh` : Cleanup script to remove the rule from Datadog
+
 ## Building Binaries
 
 The Makefile uses Docker to build binaries in a reproducible environment:
