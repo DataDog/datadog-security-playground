@@ -70,6 +70,12 @@ GENERIC_BLOCK_TITLE_HTML = (
     "<body><h1>You've been blocked</h1>"
     "<p>Blocked by corporate reverse proxy</p></body></html>"
 )
+PROXY_JSON_WITH_DD_DOMAIN = json.dumps(
+    {
+        "error": "You've been blocked by the proxy access policy",
+        "upstream": "https://status.datadoghq.com",
+    }
+)
 
 
 def _make_mock_client(
@@ -297,6 +303,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
             ("application/json", BLOCK_JSON, True),
             ("text/html; charset=utf-8", BLOCK_HTML, True),
             ("text/html; charset=utf-8", GENERIC_BLOCK_TITLE_HTML, False),
+            ("application/json", PROXY_JSON_WITH_DD_DOMAIN, False),
         ]
         for content_type, body, expect_success in cases:
             scanner_done = False
@@ -1326,16 +1333,23 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
         assert "Automated IP blocking verified!" not in plain_res.stdout
         assert "without Datadog AppSec block markers" in plain_res.stderr
 
-        for non_appsec_body in (
-            "<html><body><h1>403 Forbidden</h1>"
-            "<p>Contact the DatadogHQ proxy administrator</p></body></html>",
-            "<html><body><h1>403 Forbidden</h1>"
-            "<p>Your request has been blocked by the proxy access policy</p>"
-            "</body></html>",
-            GENERIC_BLOCK_TITLE_HTML,
+        for non_appsec_ct, non_appsec_body in (
+            (
+                "text/html; charset=utf-8",
+                "<html><body><h1>403 Forbidden</h1>"
+                "<p>Contact the DatadogHQ proxy administrator</p></body></html>",
+            ),
+            (
+                "text/html; charset=utf-8",
+                "<html><body><h1>403 Forbidden</h1>"
+                "<p>Your request has been blocked by the proxy access policy</p>"
+                "</body></html>",
+            ),
+            ("text/html; charset=utf-8", GENERIC_BLOCK_TITLE_HTML),
+            ("application/json", PROXY_JSON_WITH_DD_DOMAIN),
         ):
             proxy_res = self._run_detonate_phase2(
-                block_content_type="text/html; charset=utf-8",
+                block_content_type=non_appsec_ct,
                 block_body=non_appsec_body,
             )
             assert proxy_res.returncode != 0

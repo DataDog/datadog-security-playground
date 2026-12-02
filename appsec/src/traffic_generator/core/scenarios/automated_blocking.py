@@ -1,5 +1,6 @@
 import os
 import random
+import re
 import time
 from http import HTTPStatus
 from typing import TYPE_CHECKING
@@ -52,6 +53,9 @@ DATADOG_BLOCK_TITLE_MARKERS = (
     "you&#x27;ve been blocked",
     "you&apos;ve been blocked",
 )
+DATADOG_HTML_ATTRIBUTION_RE = re.compile(
+    r"security\s+provided\s+by\s+<a\b[^>]*>\s*datadog\s*</a>"
+)
 
 
 def is_datadog_appsec_block_response(response: httpx.Response | None) -> bool:
@@ -79,11 +83,7 @@ def is_datadog_appsec_block_response(response: httpx.Response | None) -> bool:
     has_title = any(marker in body for marker in DATADOG_BLOCK_TITLE_MARKERS)
     has_attribution = (
         "security provided by datadog" in body
-        or ("application/json" in content_type and "datadoghq.com" in body)
-        or (
-            "security provided by" in body
-            and (">datadog<" in body or "datadoghq.com" in body)
-        )
+        or DATADOG_HTML_ATTRIBUTION_RE.search(body) is not None
     )
     return has_title and has_attribution
 

@@ -248,11 +248,9 @@ http_probe_block() {
                [[ "$body_lower" == *"you&apos;ve been blocked"* ]]; then
                 has_title=true
             fi
-            if [[ "$body_lower" == *"security provided by datadog"* ]]; then
-                has_dd_attr=true
-            elif [[ "$content_type" == *"application/json"* ]] && [[ "$body_lower" == *"datadoghq.com"* ]]; then
-                has_dd_attr=true
-            elif [[ "$body_lower" == *"security provided by"* ]] && { [[ "$body_lower" == *">datadog<"* ]] || [[ "$body_lower" == *"datadoghq.com"* ]]; }; then
+            local html_attr_re='security[[:space:]]+provided[[:space:]]+by[[:space:]]+<a[^>]*>[[:space:]]*datadog[[:space:]]*</a>'
+            if [[ "$body_lower" == *"security provided by datadog"* ]] || \
+               [[ "$body_lower" =~ $html_attr_re ]]; then
                 has_dd_attr=true
             fi
             if [ "$has_title" = "true" ] && [ "$has_dd_attr" = "true" ]; then
