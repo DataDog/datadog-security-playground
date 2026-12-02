@@ -38,7 +38,7 @@ Set these environment variables **once** before running any setup steps — they
 ```bash
 export DD_SITE=datadoghq.com                  # your Datadog site
 export DD_API_KEY=<your API key>              # https://app.datadoghq.com/organization-settings/api-keys
-export DD_APP_KEY=<your application key>      # needed for scenario 1 (rce-malware) and the Terraform Datadog rules; requires security_monitoring_rules_write and security_monitoring_cws_agent_rules_write scopes
+export DD_APP_KEY=<your application key>      # needed for scenario 1 (rce-malware), scenario 6 (aap-automated-blocking), and the Terraform Datadog rules; requires security_monitoring_rules_read, security_monitoring_rules_write, and security_monitoring_cws_agent_rules_write scopes
 ```
 
 ## ☁️ Terraform EKS Setup (Recommended)
@@ -261,6 +261,33 @@ kubectl exec -it -n playground deploy/playground-app -- /scenarios/findings-gene
 
 # Or run a specific operation
 kubectl exec -it -n playground deploy/playground-app -- /scenarios/findings-generator/detonate.sh [chmod|chown|link|rename|open|unlink|utimes]
+```
+
+#### 6. AAP Automated IP Blocking
+- **Location**: `scenarios/aap-automated-blocking/`
+- **Description**: Demonstrates Datadog App and API Protection (AAP) Automated Attacker Blocking end to end. Sends security scanner traffic from a dedicated RFC 5737 attacker IP (`198.51.100.0/24`), polls with clean requests until the attacker IP is automatically blocked (`HTTP 403`) while an independent RFC 5737 benign IP (`203.0.113.0/24`) continues receiving `HTTP 200`, prints Datadog verification links, and performs best-effort denylist cleanup.
+- **Attack Vector**: Automated security scanner activity (`User-Agent: dd-test-scanner-log`)
+- **Impact**: Automated org-wide IP denylist entry with 15-minute expiry (`900`s, never permanent)
+- **Detection**: Custom AAP detection rule (`assets/aap-blocking/backend-rule.json`) triggering a `block_ip` action via Remote Configuration
+- **Prerequisites**:
+  - **Dedicated test org only — NEVER run against `org2` or production orgs** (denylist is org-wide with a 2,500-entry default cap per type).
+  - App and API Protection (AAP) enabled and **Remote Configuration enabled for both the org and the API key**.
+  - Create the custom rule first: `./assets/aap-blocking/create-rule.sh` (requires `DD_API_KEY`, `DD_APP_KEY` with `security_monitoring_rules_read` + `security_monitoring_rules_write`, and `DD_SITE`).
+  - Port-forward `playground-app` (`kubectl port-forward -n playground deployments/playground-app 5000:5000`).
+
+**How to Run:**
+```bash
+# 1. Create the custom AAP blocking rule (idempotent)
+./assets/aap-blocking/create-rule.sh
+
+# 2. Port-forward playground-app
+kubectl port-forward -n playground deployments/playground-app 5000:5000
+
+# 3. Trigger scanner traffic and poll until attacker=403 & benign=200 (typical wait: 1-3 min)
+./scenarios/aap-automated-blocking/detonate.sh
+
+# 4. Cleanup the custom rule when finished
+./assets/aap-blocking/delete-rule.sh
 ```
 
 ## 🎯 Atomic test organization

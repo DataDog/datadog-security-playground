@@ -42,7 +42,7 @@ export KUBECONFIG=$(limactl list k8s --format 'unix://{{.Dir}}/copied-from-guest
    ```bash
    export DD_SITE=datadoghq.com
    export DD_API_KEY=<your API key>              # https://app.datadoghq.com/organization-settings/api-keys
-   export DD_APP_KEY=<your application key>      # only needed for scenario 1 (rce-malware); requires security_monitoring_rules_write scope
+   export DD_APP_KEY=<your application key>      # needed for scenario 1 (rce-malware) and scenario 6 (aap-automated-blocking); requires security_monitoring_rules_read and security_monitoring_rules_write scopes
    ```
 
 2. **Add the Datadog Helm repository and create the API key secret:**
@@ -111,7 +111,7 @@ This creates a dedicated `k8s` Colima profile running K3s on Ubuntu 24.04 (kerne
    ```bash
    export DD_SITE=datadoghq.com
    export DD_API_KEY=<your API key>
-   export DD_APP_KEY=<your application key>   # only needed for scenario 1 (rce-malware)
+   export DD_APP_KEY=<your application key>   # needed for scenario 1 (rce-malware) and scenario 6 (aap-automated-blocking)
    ```
 
 2. **Add the Datadog Helm repository and create the API key secret:**
@@ -171,3 +171,51 @@ Colima K3s uses Docker (via cri-dockerd) as the container runtime. Load the imag
 ```bash
 docker --context colima save datadog/datadog-security-playground:latest | docker --context colima-k8s load
 ```
+
+---
+
+## 🛡️ AAP Automated IP Blocking Scenario
+
+The Lima/Colima deployment comes pre-configured for AAP Automated Attacker Blocking (`DD_REMOTE_CONFIGURATION_REFRESH_INTERVAL: "5s"` on the agent and `DD_TRACE_CLIENT_IP_HEADER: "x-forwarded-for"` + `DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS: "5"` on `playground-app`).
+
+> **⚠️ Dedicated test org only — NEVER run against `org2` or production orgs.** Automated IP blocking writes to the org-wide denylist (default capacity: 2,500 entries per type). All scenario IPs are restricted to RFC 5737 documentation ranges (`198.51.100.0/24` attacker, `203.0.113.0/24` benign) with a 15-minute block duration.
+
+### Prerequisites
+
+1. **Dedicated test org** with **App and API Protection (AAP)** enabled.
+2. **Remote Configuration enabled** for both the **organization** and the **API key** used by the Datadog Agent.
+3. `DD_SITE`, `DD_API_KEY`, and `DD_APP_KEY` exported (`DD_APP_KEY` needs `security_monitoring_rules_read` and `security_monitoring_rules_write`).
+4. Create the custom AAP blocking rule (idempotent):
+   ```bash
+   ./assets/aap-blocking/create-rule.sh
+   ```
+
+### Run & Verify
+
+With `kubectl port-forward -n playground deployments/playground-app 5000:5000` running in another terminal:
+
+```bash
+./scenarios/aap-automated-blocking/detonate.sh
+```
+
+The script sends 20 scanner requests from an RFC 5737 attacker IP, then polls every 10s (typical wait: 1–3 minutes) until the attacker receives `HTTP 403` while a benign RFC 5737 IP continues receiving `HTTP 200`. Verify the printed links in Datadog:
+- **Security Signals**: filter by `purpose:aab-e2e-test`
+- **Denylist**: confirm the attacker IP shows **modified by Automated Protection**
+- **AAP Traces**: filter by `@appsec.blocked:true`
+
+### Troubleshooting
+
+| Symptom | Likely Cause & Fix |
+|---------|--------------------|
+| Traces record the pod/node IP instead of `198.51.100.x` (or benign IP gets blocked) | `DD_TRACE_CLIENT_IP_HEADER=x-forwarded-for` is missing on `playground-app`. Re-apply `deploy/app.yaml` and rollout-restart `deployment/playground-app`. |
+| Signal fires, but no denylist entry appears | Rule is missing a `block_ip` action, has a case/action mismatch, or the IP is passlisted. Re-run `./assets/aap-blocking/create-rule.sh`. |
+| IP appears in the denylist, but requests still return `HTTP 200` | Remote Configuration is disabled for the org or the API key, or tracer telemetry reports `remote_config_enabled: False`. Enable Remote Config on both the org and API key and restart the agent/pod. |
+| Denylist cap reached | Org-wide denylist reached the default 2,500 entries/type limit. Clean up stale entries from the denylist. |
+
+### Cleanup
+
+- When `DD_API_KEY` and `DD_APP_KEY` are exported, `detonate.sh` performs best-effort denylist cleanup automatically. Otherwise unblock via the printed Datadog link or wait 15–20 minutes for automatic expiry.
+- Remove the custom detection rule when finished:
+  ```bash
+  ./assets/aap-blocking/delete-rule.sh
+  ```
