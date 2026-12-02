@@ -24,7 +24,7 @@ REQUIRED ENVIRONMENT VARIABLES:
   DD_APP_KEY               Datadog Application key with security_monitoring_rules_read
                            and security_monitoring_rules_write scopes
   DD_SITE                  Datadog site (e.g. datadoghq.com, datadoghq.eu)
-  DD_TEST_ORG_ID           Expected test org public_id (verified via GET /api/v1/org;
+  DD_TEST_ORG_ID           Expected test org ID/public_id (verified via GET /api/v2/org current_org;
                            can also be passed via --test-org-id)
 EOF
 }
@@ -81,8 +81,7 @@ delete_single_rule() {
     local response http_status body
 
     response="$(curl -sS -X DELETE "${RULES_API_BASE}/${id}" \
-        -H "DD-API-KEY: ${DD_API_KEY}" \
-        -H "DD-APPLICATION-KEY: ${DD_APP_KEY}" \
+        ${DD_AUTH_HEADERS[@]+"${DD_AUTH_HEADERS[@]}"} \
         -w "\nHTTP_STATUS:%{http_code}")"
 
     http_status="$(printf '%s\n' "$response" | sed -n 's/^HTTP_STATUS://p' | tail -n 1)"

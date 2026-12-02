@@ -2,6 +2,18 @@
 # Shared helpers for assets/aap-blocking/{create-rule.sh,delete-rule.sh}.
 
 RULE_TAG="purpose:aab-e2e-test"
+DD_AUTH_HEADERS=()
+
+is_supported_dd_site() {
+    case "$1" in
+        datadoghq.com|us3.datadoghq.com|us5.datadoghq.com|datadoghq.eu|ap1.datadoghq.com|ap2.datadoghq.com|ddog-gov.com|datad0g.com)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
 
 require_common_env() {
     local cmd
@@ -27,8 +39,9 @@ require_common_env() {
         exit 1
     fi
 
-    if ! [[ "$DD_SITE" =~ ^[a-zA-Z0-9.-]+$ ]]; then
-        echo "Error: DD_SITE '${DD_SITE}' is not a valid hostname (expected ^[a-zA-Z0-9.-]+$)." >&2
+    if ! is_supported_dd_site "$DD_SITE"; then
+        echo "Error: DD_SITE '${DD_SITE}' is not a supported Datadog site." >&2
+        echo "Supported sites: datadoghq.com, us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu, ap1.datadoghq.com, ap2.datadoghq.com, ddog-gov.com, datad0g.com" >&2
         exit 1
     fi
 
@@ -37,8 +50,14 @@ require_common_env() {
             echo "Error: DD_API_BASE_URL is restricted to loopback URLs (http://127.0.0.1, http://localhost, http://[::1]) for local testing." >&2
             exit 1
         fi
+        # Keep the loopback test seam credential-free: never forward API/App keys.
+        DD_AUTH_HEADERS=()
     else
         DD_API_BASE_URL="https://api.${DD_SITE}"
+        DD_AUTH_HEADERS=(
+            -H "DD-API-KEY: ${DD_API_KEY}"
+            -H "DD-APPLICATION-KEY: ${DD_APP_KEY}"
+        )
     fi
 
     DD_API_BASE_URL="${DD_API_BASE_URL%/}"
@@ -71,66 +90,68 @@ verify_test_org() {
         return 1
     fi
 
-    local org_url="${DD_API_BASE_URL}/api/v1/org"
-    local response http_status body org_entries org_count
+    local org_url="${DD_API_BASE_URL}/api/v2/org"
+    local response http_status body parsed
 
     response="$(curl -sS -G "$org_url" \
-        -H "DD-API-KEY: ${DD_API_KEY}" \
-        -H "DD-APPLICATION-KEY: ${DD_APP_KEY}" \
+        ${DD_AUTH_HEADERS[@]+"${DD_AUTH_HEADERS[@]}"} \
         -w "\nHTTP_STATUS:%{http_code}" || printf '\nHTTP_STATUS:000')"
 
     http_status="$(printf '%s\n' "$response" | sed -n 's/^HTTP_STATUS://p' | tail -n 1)"
     body="$(printf '%s\n' "$response" | sed '/^HTTP_STATUS:/d')"
 
     if ! [[ "$http_status" =~ ^[0-9]{3}$ ]] || [ "$http_status" -lt 200 ] || [ "$http_status" -ge 300 ]; then
-        echo "Error: Could not verify target Datadog org via GET /api/v1/org (HTTP ${http_status:-000})." >&2
-        echo "Failing closed: refusing to mutate rules without verifying authenticated org matches DD_TEST_ORG_ID." >&2
+        echo "Error: Could not verify target Datadog org via GET /api/v2/org (HTTP ${http_status:-000})." >&2
+        echo "Failing closed: refusing to mutate rules without verifying current_org matches DD_TEST_ORG_ID." >&2
         return 1
     fi
 
-    org_entries="$(printf '%s' "$body" | jq -r '
-        if (.orgs | type == "array" and length > 0) then
-            .orgs[] | select((.public_id // "") != "") | "\(.name // "")\t\(.public_id)"
-        elif (.org | type == "object") and ((.org.public_id // "") != "") then
-            "\(.org.name // "")\t\(.org.public_id)"
-        else
+    parsed="$(printf '%s' "$body" | jq -r '
+        (.data.relationships.current_org.data.id // "") as $cid |
+        if $cid == "" then
             empty
+        else
+            (
+                ([(.included // [])[] | select(.id == $cid)] | first)
+                // (if (.data.id // "") == $cid then .data else null end)
+            ) as $org |
+            [
+                $cid,
+                ($org.attributes.public_id // ""),
+                ($org.attributes.name // "")
+            ] | @tsv
         end
     ' 2>/dev/null || true)"
 
-    if [ -z "$org_entries" ]; then
-        echo "Error: GET /api/v1/org returned no recognizable org public_id; failing closed." >&2
+    if [ -z "$parsed" ]; then
+        echo "Error: GET /api/v2/org did not return data.relationships.current_org.data.id; failing closed." >&2
         return 1
     fi
 
-    org_count="$(printf '%s\n' "$org_entries" | awk 'NF' | wc -l | tr -d ' ')"
-    if [ "$org_count" -ne 1 ]; then
-        echo "Error: GET /api/v1/org returned ${org_count} orgs; cannot unambiguously verify the authenticated org public_id. Failing closed." >&2
-        return 1
-    fi
-
-    local org_name public_id lower_name
-    IFS=$'\t' read -r org_name public_id <<EOF
-$org_entries
+    local current_id attr_public_id org_name effective_id lower_name
+    IFS=$'\t' read -r current_id attr_public_id org_name <<EOF
+$parsed
 EOF
+
+    effective_id="${attr_public_id:-$current_id}"
 
     lower_name="$(printf '%s' "$org_name" | tr '[:upper:]' '[:lower:]')"
     if [[ "$lower_name" =~ (^|[^a-z0-9])(org2|org-2|production|prod)([^a-z0-9]|$) ]] || \
        [[ "$lower_name" == "datadog" ]] || \
        [[ "$lower_name" == "datadog inc" ]] || \
        [[ "$lower_name" == "datadog inc." ]]; then
-        echo "Error: Refusing to run against shared/production org '${org_name}' (public_id: ${public_id})." >&2
+        echo "Error: Refusing to run against shared/production org '${org_name}' (current_org: ${effective_id})." >&2
         echo "AAP automated IP blocking must only be configured in a dedicated test/sandbox org." >&2
         return 1
     fi
 
-    if [ "$public_id" != "$expected_org_id" ]; then
-        echo "Error: Authenticated org public_id '${public_id}' (name: '${org_name:-<unnamed>}') does not match expected DD_TEST_ORG_ID '${expected_org_id}'." >&2
+    if [ "$current_id" != "$expected_org_id" ] && [ "$effective_id" != "$expected_org_id" ]; then
+        echo "Error: Authenticated current_org '${effective_id}' (id: '${current_id}', name: '${org_name:-<unnamed>}') does not match expected DD_TEST_ORG_ID '${expected_org_id}'." >&2
         echo "Failing closed: refusing to mutate rules in an unexpected org." >&2
         return 1
     fi
 
-    echo "Target Datadog org verified: ${org_name:-<unnamed>} (public_id: ${public_id}, site: ${DD_SITE})"
+    echo "Target Datadog org verified: ${org_name:-<unnamed>} (current_org: ${effective_id}, site: ${DD_SITE})"
     return 0
 }
 
@@ -147,8 +168,7 @@ find_matching_rule_ids() {
             --data-urlencode "query=type:application_security" \
             --data-urlencode "page[size]=${page_size}" \
             --data-urlencode "page[number]=${page}" \
-            -H "DD-API-KEY: ${DD_API_KEY}" \
-            -H "DD-APPLICATION-KEY: ${DD_APP_KEY}" \
+            ${DD_AUTH_HEADERS[@]+"${DD_AUTH_HEADERS[@]}"} \
             -w "\nHTTP_STATUS:%{http_code}")"
 
         http_status="$(printf '%s\n' "$response" | sed -n 's/^HTTP_STATUS://p' | tail -n 1)"

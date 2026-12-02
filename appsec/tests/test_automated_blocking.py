@@ -410,6 +410,28 @@ class TestDenylistCleanup(unittest.TestCase):
         assert not ok
         assert "15-20 minutes" in note
 
+    def test_rejects_unsupported_dd_site_without_sending_credentials(self) -> None:
+        called = False
+
+        def fake_post(*_args: object, **_kwargs: object) -> httpx.Response:
+            nonlocal called
+            called = True
+            return httpx.Response(HTTPStatus.OK)
+
+        with patch.dict(
+            os.environ,
+            {
+                "DD_API_KEY": "test-api-key",
+                "DD_APP_KEY": "test-app-key",
+                "DD_SITE": "example.org",
+            },
+        ):
+            ok, note = cleanup_denylist_ip("198.51.100.42", post=fake_post)
+
+        assert not ok
+        assert not called
+        assert "unsupported DD_SITE" in note
+
 
 class TestWebAsyncRunEndpoints(unittest.TestCase):
     def test_async_runs_sync_run_and_404_handling(self) -> None:
@@ -645,17 +667,43 @@ class _RuleStubHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _record_headers(self) -> None:
+        self.state.setdefault("headers", []).append(
+            {k.lower(): v for k, v in self.headers.items()}
+        )
+
+    def _org_v2_payload(self) -> dict[str, Any]:
+        if "org_payload" in self.state:
+            return self.state["org_payload"]
+        org_id = self.state.get("current_org_id", "pub-123")
+        org_name = self.state.get("org_name", "aab-sandbox-test")
+        return {
+            "data": {
+                "id": org_id,
+                "type": "orgs",
+                "attributes": {"name": org_name, "public_id": org_id},
+                "relationships": {
+                    "current_org": {"data": {"id": org_id, "type": "orgs"}}
+                },
+            },
+            "included": [
+                {
+                    "id": org_id,
+                    "type": "orgs",
+                    "attributes": {"name": org_name, "public_id": org_id},
+                }
+            ],
+        }
+
     def do_GET(self) -> None:
+        self._record_headers()
         parsed = urlparse(self.path)
         self.state["requests"].append(("GET", parsed.path, parsed.query))
-        if parsed.path == "/api/v1/org":
+        if parsed.path == "/api/v2/org":
             if self.state["org_status"] != 200:
                 self._send_json(self.state["org_status"], {"errors": ["forbidden"]})
                 return
-            self._send_json(
-                200,
-                {"org": {"name": self.state["org_name"], "public_id": "pub-123"}},
-            )
+            self._send_json(200, self._org_v2_payload())
             return
         if parsed.path == "/api/v2/security_monitoring/rules":
             qs = parse_qs(parsed.query)
@@ -668,6 +716,7 @@ class _RuleStubHandler(BaseHTTPRequestHandler):
         self._send_json(404, {"errors": ["not found"]})
 
     def do_POST(self) -> None:
+        self._record_headers()
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
         self.state["requests"].append(("POST", self.path, ""))
@@ -676,6 +725,7 @@ class _RuleStubHandler(BaseHTTPRequestHandler):
         self._send_json(201, new_rule)
 
     def do_PUT(self) -> None:
+        self._record_headers()
         length = int(self.headers.get("Content-Length", "0"))
         payload = json.loads(self.rfile.read(length).decode("utf-8"))
         self.state["requests"].append(("PUT", self.path, ""))
@@ -684,6 +734,7 @@ class _RuleStubHandler(BaseHTTPRequestHandler):
         self._send_json(200, {"id": rule_id, **payload})
 
     def do_DELETE(self) -> None:
+        self._record_headers()
         self.state["requests"].append(("DELETE", self.path, ""))
         rule_id = self.path.rsplit("/", 1)[-1]
         before = len(self.state["rules"])
@@ -737,13 +788,22 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             assert bad_url.returncode != 0
             assert "restricted to loopback" in bad_url.stderr
 
-            bad_site = self._run_script(
-                script,
-                [],
-                {**base_env, "DD_SITE": "datadoghq.com/evil", "DD_API_BASE_URL": ""},
-            )
-            assert bad_site.returncode != 0
-            assert "not a valid hostname" in bad_site.stderr
+            for bad in ("datadoghq.com/evil", "example.org"):
+                bad_site = self._run_script(
+                    script,
+                    [],
+                    {**base_env, "DD_SITE": bad, "DD_API_BASE_URL": ""},
+                )
+                assert bad_site.returncode != 0
+                assert "not a supported Datadog site" in bad_site.stderr
+
+        bad_detonate_site = self._run_script(
+            DETONATE_SCRIPT,
+            ["--attacker-ip", "198.51.100.10", "--benign-ip", "203.0.113.10"],
+            {**base_env, "DD_SITE": "example.org"},
+        )
+        assert bad_detonate_site.returncode != 0
+        assert "not a supported Datadog site" in bad_detonate_site.stderr
 
     def test_rule_scripts_org_guard_fails_closed_for_create_and_delete(self) -> None:
         state: dict[str, Any] = {
@@ -843,7 +903,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             res_create = self._run_script(CREATE_RULE_SCRIPT, [], env)
             assert res_create.returncode == 0, res_create.stderr
             assert (
-                "Target Datadog org verified: aab-sandbox-test (public_id: pub-123"
+                "Target Datadog org verified: aab-sandbox-test (current_org: pub-123"
                 in res_create.stdout
             )
             assert any(m == "POST" for m, _, _ in state["requests"])
@@ -880,6 +940,99 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                 for m, p, _ in state["requests"]
             )
             assert all(r["id"] != "rule-on-page-2" for r in state["rules"])
+
+            # Verify loopback seam never receives DD-API-KEY or DD-APPLICATION-KEY
+            assert state["headers"], "Expected loopback requests to be recorded"
+            for hdrs in state["headers"]:
+                assert "dd-api-key" not in hdrs
+                assert "dd-application-key" not in hdrs
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_rule_scripts_check_current_org_not_top_level_org(self) -> None:
+        state: dict[str, Any] = {
+            "org_status": 200,
+            "org_payload": {
+                "data": {
+                    "id": "parent-org-id",
+                    "type": "orgs",
+                    "attributes": {
+                        "name": "parent-org",
+                        "public_id": "parent-pub-id",
+                    },
+                    "relationships": {
+                        "current_org": {"data": {"id": "child-org-id", "type": "orgs"}}
+                    },
+                },
+                "included": [
+                    {
+                        "id": "child-org-id",
+                        "type": "orgs",
+                        "attributes": {
+                            "name": "aab-child-sandbox",
+                            "public_id": "child-pub-id",
+                        },
+                    }
+                ],
+            },
+            "rules": [],
+            "requests": [],
+            "put_payloads": [],
+        }
+        handler_cls = type(
+            "_CurrentOrgStubHandler", (_RuleStubHandler,), {"state": state}
+        )
+        server, base_url = self._start_stub_server(handler_cls)
+        base_env = {
+            **os.environ,
+            "DD_API_KEY": "stub-api",
+            "DD_APP_KEY": "stub-app",
+            "DD_SITE": "datadoghq.com",
+            "DD_API_BASE_URL": base_url,
+        }
+        try:
+            # Passing top-level data.id or data.attributes.public_id MUST fail closed
+            for wrong_id in ("parent-org-id", "parent-pub-id"):
+                state["requests"].clear()
+                res_parent = self._run_script(
+                    CREATE_RULE_SCRIPT,
+                    [],
+                    {**base_env, "DD_TEST_ORG_ID": wrong_id},
+                )
+                assert res_parent.returncode != 0
+                assert "does not match expected DD_TEST_ORG_ID" in res_parent.stderr
+                assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
+
+            # Passing current_org public_id succeeds
+            state["requests"].clear()
+            res_child = self._run_script(
+                CREATE_RULE_SCRIPT,
+                [],
+                {**base_env, "DD_TEST_ORG_ID": "child-pub-id"},
+            )
+            assert res_child.returncode == 0, res_child.stderr
+            assert "aab-child-sandbox" in res_child.stdout
+            assert any(m == "POST" for m, _, _ in state["requests"])
+
+            # Missing relationships.current_org MUST fail closed
+            state["org_payload"] = {
+                "data": {
+                    "id": "child-org-id",
+                    "type": "orgs",
+                    "attributes": {
+                        "name": "aab-child-sandbox",
+                        "public_id": "child-pub-id",
+                    },
+                }
+            }
+            res_missing_rel = self._run_script(
+                CREATE_RULE_SCRIPT,
+                [],
+                {**base_env, "DD_TEST_ORG_ID": "child-pub-id"},
+            )
+            assert res_missing_rel.returncode != 0
+            assert "current_org" in res_missing_rel.stderr
         finally:
             server.shutdown()
             server.server_close()
@@ -1030,6 +1183,17 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
         assert plain_res.returncode != 0
         assert "Automated IP blocking verified!" not in plain_res.stdout
         assert "without Datadog AppSec block markers" in plain_res.stderr
+
+        proxy_res = self._run_detonate_phase2(
+            block_content_type="text/html; charset=utf-8",
+            block_body=(
+                "<html><body><h1>403 Forbidden</h1>"
+                "<p>Contact the DatadogHQ proxy administrator</p></body></html>"
+            ),
+        )
+        assert proxy_res.returncode != 0
+        assert "Automated IP blocking verified!" not in proxy_res.stdout
+        assert "without Datadog AppSec block markers" in proxy_res.stderr
 
         appsec_res = self._run_detonate_phase2(
             block_content_type="text/html; charset=utf-8",

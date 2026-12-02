@@ -35,6 +35,15 @@ INTERVAL=10
 TIMEOUT=600
 NO_CLEANUP=false
 DD_SITE="${DD_SITE:-datadoghq.com}"
+case "$DD_SITE" in
+    datadoghq.com|us3.datadoghq.com|us5.datadoghq.com|datadoghq.eu|ap1.datadoghq.com|ap2.datadoghq.com|ddog-gov.com|datad0g.com)
+        ;;
+    *)
+        echo "Error: DD_SITE '${DD_SITE}' is not a supported Datadog site." >&2
+        echo "Supported sites: datadoghq.com, us3.datadoghq.com, us5.datadoghq.com, datadoghq.eu, ap1.datadoghq.com, ap2.datadoghq.com, ddog-gov.com, datad0g.com" >&2
+        exit 1
+        ;;
+esac
 
 random_octet() {
     echo $(( (RANDOM % 254) + 1 ))
@@ -233,10 +242,10 @@ http_probe_block() {
         if [ -z "$content_type" ] || [[ "$content_type" == *"text/html"* ]] || [[ "$content_type" == *"application/json"* ]]; then
             body_lower="$(tr '[:upper:]' '[:lower:]' < "$body_file")"
             if [[ "$body_lower" == *"you've been blocked"* ]] || \
+               [[ "$body_lower" == *"you&#39;ve been blocked"* ]] || \
                [[ "$body_lower" == *"your request has been blocked"* ]] || \
-               [[ "$body_lower" == *"security provided by datadog"* ]] || \
-               [[ "$body_lower" == *"datadoghq"* ]] || \
-               [[ "$body_lower" == *"security-response"* ]]; then
+               [[ "$body_lower" == *"sorry, you cannot access this page"* ]] || \
+               [[ "$body_lower" == *"security provided by datadog"* ]]; then
                 is_block="true"
             fi
         fi

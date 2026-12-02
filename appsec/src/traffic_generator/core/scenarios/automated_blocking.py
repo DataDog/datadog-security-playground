@@ -31,6 +31,18 @@ SCANNER_USER_AGENT = "dd-test-scanner-log"
 BASELINE_USER_AGENT = "dogfooding-aab-baseline/1.0"
 PROBE_USER_AGENT = "dogfooding-aab-probe/1.0"
 CLEANUP_TIMEOUT_SECONDS = 10.0
+SUPPORTED_DATADOG_SITES = frozenset(
+    {
+        "datadoghq.com",
+        "us3.datadoghq.com",
+        "us5.datadoghq.com",
+        "datadoghq.eu",
+        "ap1.datadoghq.com",
+        "ap2.datadoghq.com",
+        "ddog-gov.com",
+        "datad0g.com",
+    }
+)
 
 RFC5737_ATTACKER_PREFIX = "198.51.100."
 RFC5737_BENIGN_PREFIX = "203.0.113."
@@ -86,6 +98,12 @@ def cleanup_denylist_ip(
         )
 
     dd_site = os.getenv("DD_SITE", DATADOG_SITE).strip() or DATADOG_SITE
+    if dd_site not in SUPPORTED_DATADOG_SITES:
+        return (
+            False,
+            f"Best-effort denylist cleanup skipped: unsupported DD_SITE '{dd_site}'. "
+            "Use the Unblock IP link or wait 15-20 minutes for automatic expiry.",
+        )
     url = f"https://api.{dd_site}/api/unstable/remote_config/products/asm/data"
     payload = {
         "data": {

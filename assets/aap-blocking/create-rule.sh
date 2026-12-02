@@ -23,7 +23,7 @@ REQUIRED ENVIRONMENT VARIABLES:
   DD_APP_KEY               Datadog Application key with security_monitoring_rules_read
                            and security_monitoring_rules_write scopes
   DD_SITE                  Datadog site (e.g. datadoghq.com, datadoghq.eu)
-  DD_TEST_ORG_ID           Expected test org public_id (verified via GET /api/v1/org;
+  DD_TEST_ORG_ID           Expected test org ID/public_id (verified via GET /api/v2/org current_org;
                            can also be passed via --test-org-id)
 EOF
 }
@@ -89,8 +89,7 @@ if [ -n "$EXISTING_ID" ]; then
     echo "Updating existing detection rule (id: ${EXISTING_ID}) from ${RULE_FILE}..."
     update_payload="$(jq 'del(.type)' "$RULE_FILE")"
     response="$(curl -sS -X PUT "${RULES_API_BASE}/${EXISTING_ID}" \
-        -H "DD-API-KEY: ${DD_API_KEY}" \
-        -H "DD-APPLICATION-KEY: ${DD_APP_KEY}" \
+        ${DD_AUTH_HEADERS[@]+"${DD_AUTH_HEADERS[@]}"} \
         -H "Content-Type: application/json" \
         -d "$update_payload" \
         -w "\nHTTP_STATUS:%{http_code}")"
@@ -115,8 +114,7 @@ fi
 
 echo "Creating detection rule from ${RULE_FILE}..."
 response="$(curl -sS -X POST "$RULES_API_BASE" \
-    -H "DD-API-KEY: ${DD_API_KEY}" \
-    -H "DD-APPLICATION-KEY: ${DD_APP_KEY}" \
+    ${DD_AUTH_HEADERS[@]+"${DD_AUTH_HEADERS[@]}"} \
     -H "Content-Type: application/json" \
     -d @"$RULE_FILE" \
     -w "\nHTTP_STATUS:%{http_code}")"
