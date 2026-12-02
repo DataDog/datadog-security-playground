@@ -30,7 +30,7 @@ Additional org requirements for automated blocking to take effect:
 
 - **Name**: `[AAB test] Playground automated IP blocking`
 - **Tag**: `purpose:aab-e2e-test`
-- **Query**: `service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner`
+- **Query**: `service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner @http.client_ip:198.51.100.*` (strictly scoped to RFC 5737 TEST-NET-2 so real IPs can never match)
 - **Grouping**: `@http.client_ip`
 - **Trigger**: `a > 5` within a 60-second evaluation window
 - **Action**: `block_ip` with `duration: 900` (15 minutes; Datadog rounds expiration up to the next 5-minute boundary, so effective expiry is 15–20 minutes)
@@ -44,7 +44,7 @@ Additional org requirements for automated blocking to take effect:
 ./assets/aap-blocking/create-rule.sh
 ```
 
-If a rule with the same name or tag `purpose:aab-e2e-test` already exists, `create-rule.sh` updates it in place via `PUT /api/v2/security_monitoring/rules/<id>`. To leave an existing rule untouched:
+Before writing, `create-rule.sh` validates `backend-rule.json` (RFC 5737 IP scope and exact `900`s block duration) and queries `GET /api/v1/org` to print the target org and refuse `org2` or shared production orgs (pass `--allow-unverified-org` only if org metadata lookup is unavailable and you have independently confirmed the target org). If a rule with the same name or tag `purpose:aab-e2e-test` already exists, `create-rule.sh` updates it in place via `PUT /api/v2/security_monitoring/rules/<id>`. To leave an existing rule untouched:
 
 ```bash
 ./assets/aap-blocking/create-rule.sh --skip-if-exists

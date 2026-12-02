@@ -79,9 +79,26 @@ class StepSummary:
     meta: dict[str, Any] | None = None
 
 
-def appsec_attacker_unblock_link(source_ip: str) -> str:
+_APP_PREFIX_DATADOG_SITES = frozenset({"datadoghq.com", "datadoghq.eu", "ddog-gov.com"})
+
+
+def datadog_app_host(site: str | None = None) -> str:
+    raw_site = (
+        site if site is not None else os.getenv("DD_SITE", DATADOG_SITE)
+    ).strip()
+    resolved = raw_site or "datadoghq.com"
+    if resolved in _APP_PREFIX_DATADOG_SITES:
+        return f"app.{resolved}"
+    return resolved
+
+
+def appsec_attacker_unblock_link(
+    source_ip: str,
+    *,
+    site: str | None = None,
+) -> str:
     return (
-        f"https://app.{DATADOG_SITE}/security/appsec/investigate/attackers"
+        f"https://{datadog_app_host(site)}/security/appsec/investigate/attackers"
         f"?column=count&fromUser=false&group=ip&ipAttacker={source_ip}"
         "&paused=true"
     )
@@ -218,13 +235,8 @@ class Scenario(ABC):
     def steps(self) -> tuple[Step, ...]:
         """Return ordered step functions for this scenario."""
 
-    def resolve_service_name(self) -> str | None:
-        try:
-            with get_client() as client:
-                health_response = client.get("/health")
-        except AppSecBlockedError, httpx.HTTPError:
-            return None
-
+    @staticmethod
+    def _extract_service_name(health_response: httpx.Response) -> str | None:
         if health_response.status_code != HTTPStatus.OK:
             return None
 
@@ -243,6 +255,14 @@ class Scenario(ABC):
 
         service_name = service_name.strip()
         return service_name or None
+
+    def resolve_service_name(self) -> str | None:
+        try:
+            with get_client() as client:
+                health_response = client.get("/health")
+        except AppSecBlockedError, httpx.HTTPError:
+            return None
+        return self._extract_service_name(health_response)
 
     def datadog_link(self, *, service_name: str | None) -> str | None:
         template = self.datadog_link_template
@@ -265,9 +285,9 @@ class Scenario(ABC):
         *,
         on_step_complete: Callable[[StepExecutionResult], None] | None = None,
     ) -> ScenarioRunResult:
-        service_name = self.resolve_service_name()
         self.before()
         try:
+            service_name = self.resolve_service_name()
             return self.execute_steps(
                 steps=self.steps(),
                 service_name=service_name,

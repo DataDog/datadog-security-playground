@@ -70,7 +70,7 @@ The **Protection → Automated IP Blocking (/health)** scenario verifies Datadog
 ### Additional Prerequisites
 
 1. Enable **App and API Protection (AAP)** and **Remote Configuration** on both the **test org** and the **API key**.
-2. Create the custom AAP blocking rule from the repository root (requires `DD_APP_KEY` with `security_monitoring_rules_read` and `security_monitoring_rules_write` scopes):
+2. From this `appsec/` directory, create the custom AAP blocking rule (requires `DD_APP_KEY` with `security_monitoring_rules_read` and `security_monitoring_rules_write` scopes):
    ```bash
    export DD_APP_KEY="<your_test_org_app_key>"
    ../assets/aap-blocking/create-rule.sh
@@ -78,7 +78,7 @@ The **Protection → Automated IP Blocking (/health)** scenario verifies Datadog
 3. `appsec/docker-compose.yml` already configures `DD_TRACE_CLIENT_IP_HEADER=x-forwarded-for`, `DD_REMOTE_CONFIGURATION_ENABLED=true`, and 5-second Remote Configuration polling.
 4. Click **Run** on **Protection → Automated IP Blocking (/health)** in the UI. The polling step runs asynchronously (typical wait: 1–3 minutes) and marks the step green once the attacker IP receives HTTP `403` while the benign IP receives HTTP `200`.
 5. If `DD_API_KEY` and `DD_APP_KEY` are exported when starting the stack, the scenario performs best-effort denylist cleanup automatically; otherwise use the **Unblock IP** link or wait 15–20 minutes for automatic expiry.
-6. Remove the custom detection rule when finished:
+6. From this `appsec/` directory, remove the custom detection rule when finished:
    ```bash
    ../assets/aap-blocking/delete-rule.sh
    ```

@@ -14,7 +14,9 @@ from traffic_generator.core.model import (
     Step,
     StepSummary,
     appsec_attacker_unblock_link,
+    datadog_app_host,
     get_client,
+    is_block_response,
 )
 from traffic_generator.core.registry import register
 
@@ -182,6 +184,18 @@ class AutomatedIpBlockingScenario(Scenario):
             self.wait_for_automated_ip_block,
         )
 
+    def resolve_service_name(self) -> str | None:
+        if self.benign_client is None:
+            return None
+        try:
+            health_response = self.benign_client.get(
+                "/health",
+                headers={"User-Agent": BASELINE_USER_AGENT},
+            )
+        except AppSecBlockedError, httpx.HTTPError:
+            return None
+        return self._extract_service_name(health_response)
+
     def datadog_link(self, *, service_name: str | None) -> str | None:
         terms = ["@appsec.blocked:true"]
         if self.attacker_ip:
@@ -190,7 +204,7 @@ class AutomatedIpBlockingScenario(Scenario):
             terms.append(f"service:{service_name}")
         query = quote(" ".join(terms), safe="")
         return (
-            f"https://app.{DATADOG_SITE}/security/appsec/investigate/traces"
+            f"https://{datadog_app_host()}/security/appsec/investigate/traces"
             f"?query={query}"
         )
 
@@ -324,13 +338,13 @@ class AutomatedIpBlockingScenario(Scenario):
                 )
 
             sent += 1
-            if response.status_code == HTTPStatus.FORBIDDEN:
+            if is_block_response(response):
                 self._trigger_ok = True
                 return StepSummary(
                     outcome="success",
                     summary=(
                         f"Sent {sent} scanner requests from `{self.attacker_ip}` "
-                        "(HTTP 403 observed during trigger phase)."
+                        "(AppSec block observed during trigger phase)."
                     ),
                 )
             if response.status_code != HTTPStatus.OK:
@@ -363,9 +377,10 @@ class AutomatedIpBlockingScenario(Scenario):
         *,
         poll_interval: float,
         poll_timeout: float,
-    ) -> tuple[bool, int, float, str | None]:
+    ) -> tuple[bool, int, float, str | None, bool]:
         started_at = time.monotonic()
         polls = 0
+        unrecognized_403_seen = False
         while True:
             polls += 1
             try:
@@ -374,16 +389,24 @@ class AutomatedIpBlockingScenario(Scenario):
                     headers={"User-Agent": PROBE_USER_AGENT},
                 )
             except AppSecBlockedError:
-                return True, polls, time.monotonic() - started_at, None
+                return True, polls, time.monotonic() - started_at, None, False
             except httpx.HTTPError as error:
-                return False, polls, time.monotonic() - started_at, str(error)
+                return (
+                    False,
+                    polls,
+                    time.monotonic() - started_at,
+                    str(error),
+                    unrecognized_403_seen,
+                )
 
+            if is_block_response(response):
+                return True, polls, time.monotonic() - started_at, None, False
             if response.status_code == HTTPStatus.FORBIDDEN:
-                return True, polls, time.monotonic() - started_at, None
+                unrecognized_403_seen = True
 
             elapsed = time.monotonic() - started_at
             if elapsed >= poll_timeout:
-                return False, polls, elapsed, None
+                return False, polls, elapsed, None, unrecognized_403_seen
 
             sleep_for = min(poll_interval, poll_timeout - elapsed)
             if sleep_for > 0:
@@ -455,10 +478,12 @@ class AutomatedIpBlockingScenario(Scenario):
         )
         unblock_link = appsec_attacker_unblock_link(self.attacker_ip)
 
-        blocked, polls, elapsed, poll_error = self._poll_until_blocked(
-            attacker_client,
-            poll_interval=poll_interval,
-            poll_timeout=poll_timeout,
+        blocked, polls, elapsed, poll_error, unrecognized_403_seen = (
+            self._poll_until_blocked(
+                attacker_client,
+                poll_interval=poll_interval,
+                poll_timeout=poll_timeout,
+            )
         )
         if poll_error is not None:
             return StepSummary(
@@ -469,12 +494,19 @@ class AutomatedIpBlockingScenario(Scenario):
             )
 
         if not blocked:
+            extra_note = (
+                " Received HTTP 403 without Datadog AppSec block markers "
+                "(origin/proxy 403 is not treated as an AAP automated block)."
+                if unrecognized_403_seen
+                else ""
+            )
             return StepSummary(
                 outcome="failure",
                 summary=(
                     f"Timed out after {poll_timeout:.0f}s ({polls} polls) waiting "
-                    f"for `{self.attacker_ip}` to be blocked (HTTP 403). Confirm "
-                    "the custom rule exists (`assets/aap-blocking/create-rule.sh`), "
+                    f"for `{self.attacker_ip}` to be blocked by Datadog AppSec."
+                    f"{extra_note} Confirm the custom rule exists "
+                    "(`assets/aap-blocking/create-rule.sh`), "
                     "`DD_TRACE_CLIENT_IP_HEADER=x-forwarded-for` is set, and "
                     "Remote Configuration is enabled for both the org and API key."
                 ),

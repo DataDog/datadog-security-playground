@@ -1,18 +1,25 @@
 import ipaddress
 import json
 import os
+import socket
+import subprocess
+import threading
 import time
 import unittest
 from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, ClassVar
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from fastapi.testclient import TestClient
 
 from traffic_generator.core.model import (
     PUBLIC_TEST_SOURCE_IP,
+    appsec_attacker_unblock_link,
+    datadog_app_host,
     raise_if_block_response,
 )
 from traffic_generator.core.scenarios.automated_blocking import (
@@ -22,6 +29,7 @@ from traffic_generator.core.scenarios.automated_blocking import (
     random_rfc5737_attacker_ip,
     random_rfc5737_benign_ip,
 )
+from traffic_generator.web import app as web_app_module
 from traffic_generator.web.app import app
 from traffic_generator.web.catalog import build_catalog_payload
 
@@ -30,6 +38,9 @@ if TYPE_CHECKING:
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BACKEND_RULE_PATH = REPO_ROOT / "assets" / "aap-blocking" / "backend-rule.json"
+CREATE_RULE_SCRIPT = REPO_ROOT / "assets" / "aap-blocking" / "create-rule.sh"
+DELETE_RULE_SCRIPT = REPO_ROOT / "assets" / "aap-blocking" / "delete-rule.sh"
+DETONATE_SCRIPT = REPO_ROOT / "scenarios" / "aap-automated-blocking" / "detonate.sh"
 
 ATTACKER_NET = ipaddress.IPv4Network("198.51.100.0/24")
 BENIGN_NET = ipaddress.IPv4Network("203.0.113.0/24")
@@ -55,6 +66,16 @@ def _make_mock_client(
     )
 
 
+def _assert_all_rfc5737(seen_xff: list[str]) -> None:
+    assert seen_xff, "Expected at least one outbound request"
+    for xff in seen_xff:
+        addr = ipaddress.IPv4Address(xff)
+        assert addr in ATTACKER_NET or addr in BENIGN_NET, (
+            f"Unexpected non-RFC-5737 X-Forwarded-For: {xff}"
+        )
+        assert xff != PUBLIC_TEST_SOURCE_IP
+
+
 class TestAutomatedBlockingIpHelpers(unittest.TestCase):
     def test_rfc5737_ranges_and_isolation(self) -> None:
         for _ in range(50):
@@ -69,6 +90,28 @@ class TestAutomatedBlockingIpHelpers(unittest.TestCase):
             assert benign_addr.packed[-1] not in (0, 255)
             assert attacker != PUBLIC_TEST_SOURCE_IP
             assert benign != PUBLIC_TEST_SOURCE_IP
+
+    def test_regional_datadog_app_host_and_links(self) -> None:
+        expected = {
+            "datadoghq.com": "app.datadoghq.com",
+            "datadoghq.eu": "app.datadoghq.eu",
+            "ddog-gov.com": "app.ddog-gov.com",
+            "us3.datadoghq.com": "us3.datadoghq.com",
+            "us5.datadoghq.com": "us5.datadoghq.com",
+            "ap1.datadoghq.com": "ap1.datadoghq.com",
+            "app.datadoghq.com": "app.datadoghq.com",
+        }
+        for site, host in expected.items():
+            assert datadog_app_host(site) == host
+            unblock = appsec_attacker_unblock_link("198.51.100.7", site=site)
+            assert unblock.startswith(f"https://{host}/security/appsec/")
+
+            with patch.dict(os.environ, {"DD_SITE": site}):
+                scenario = AutomatedIpBlockingScenario()
+                scenario.attacker_ip = "198.51.100.7"
+                link = scenario.datadog_link(service_name="appsec-dogfooding-api-demo")
+                assert link is not None
+                assert link.startswith(f"https://{host}/security/appsec/investigate/")
 
 
 class TestCatalogAndGroupRegistration(unittest.TestCase):
@@ -106,7 +149,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
                 "DOGFOODING_AAB_TRIGGER_ATTEMPTS": "3",
                 "DOGFOODING_AAB_TRIGGER_INTERVAL_SECONDS": "0",
                 "DOGFOODING_AAB_POLL_INTERVAL_SECONDS": "0.01",
-                "DOGFOODING_AAB_POLL_TIMEOUT_SECONDS": "0.1",
+                "DOGFOODING_AAB_POLL_TIMEOUT_SECONDS": "0.05",
                 "DD_API_KEY": "",
                 "DD_APP_KEY": "",
             },
@@ -116,20 +159,18 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
     def tearDown(self) -> None:
         self._env_patch.stop()
 
-    def test_happy_path_blocks_attacker_allows_benign(self) -> None:
+    def test_happy_path_blocks_attacker_allows_benign_and_only_uses_rfc5737(
+        self,
+    ) -> None:
         scanner_hits = 0
         attacker_polls = 0
+        seen_xff: list[str] = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             nonlocal scanner_hits, attacker_polls
             xff = request.headers.get("x-forwarded-for", "")
+            seen_xff.append(xff)
             ua = request.headers.get("user-agent", "")
-
-            if request.url.path == "/health" and xff == PUBLIC_TEST_SOURCE_IP:
-                return httpx.Response(
-                    HTTPStatus.OK,
-                    json={"service_name": "appsec-dogfooding-api-tester"},
-                )
 
             if ua == SCANNER_USER_AGENT:
                 scanner_hits += 1
@@ -144,7 +185,10 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
                         text=BLOCK_HTML,
                     )
 
-            return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
+            return httpx.Response(
+                HTTPStatus.OK,
+                json={"status": "ok", "service_name": "appsec-dogfooding-api-tester"},
+            )
 
         def fake_get_client(*, headers: dict[str, str] | None = None) -> httpx.Client:
             return _make_mock_client(handler, headers=headers)
@@ -162,6 +206,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
             scenario = AutomatedIpBlockingScenario()
             result = scenario.execute()
 
+        _assert_all_rfc5737(seen_xff)
         assert result.succeeded
         assert scanner_hits == 3
         assert attacker_polls == 2
@@ -173,9 +218,61 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
         assert result.datadog_link is not None
         assert "appsec.blocked" in result.datadog_link
         assert scenario.attacker_ip in result.datadog_link
+        assert "appsec-dogfooding-api-tester" in result.datadog_link
+
+    def test_plain_origin_403_does_not_report_success(self) -> None:
+        scanner_done = False
+        seen_xff: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal scanner_done
+            xff = request.headers.get("x-forwarded-for", "")
+            seen_xff.append(xff)
+            ua = request.headers.get("user-agent", "")
+
+            if ua == SCANNER_USER_AGENT:
+                scanner_done = True
+                return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
+
+            if scanner_done and xff.startswith("198.51.100."):
+                return httpx.Response(
+                    HTTPStatus.FORBIDDEN,
+                    headers={"content-type": "text/plain"},
+                    text="Forbidden by origin reverse proxy",
+                )
+
+            return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
+
+        def fake_get_client(*, headers: dict[str, str] | None = None) -> httpx.Client:
+            return _make_mock_client(handler, headers=headers)
+
+        with (
+            patch(
+                "traffic_generator.core.scenarios.automated_blocking.get_client",
+                side_effect=fake_get_client,
+            ),
+            patch(
+                "traffic_generator.core.model.get_client",
+                side_effect=fake_get_client,
+            ),
+            patch(
+                "traffic_generator.core.scenarios.automated_blocking.cleanup_denylist_ip"
+            ) as mock_cleanup,
+        ):
+            result = AutomatedIpBlockingScenario().execute()
+
+        _assert_all_rfc5737(seen_xff)
+        assert not result.succeeded
+        wait_step = result.step_results[2]
+        assert wait_step.outcome == "failure"
+        assert "without Datadog AppSec block markers" in wait_step.summary
+        mock_cleanup.assert_not_called()
 
     def test_timeout_returns_actionable_failure(self) -> None:
-        def handler(_request: httpx.Request) -> httpx.Response:
+        seen_xff: list[str] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_xff.append(request.headers.get("x-forwarded-for", ""))
             return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
 
         def fake_get_client(*, headers: dict[str, str] | None = None) -> httpx.Client:
@@ -193,6 +290,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
         ):
             result = AutomatedIpBlockingScenario().execute()
 
+        _assert_all_rfc5737(seen_xff)
         assert not result.succeeded
         assert result.step_results[0].outcome == "success"
         assert result.step_results[1].outcome == "success"
@@ -407,6 +505,100 @@ class TestWebAsyncRunEndpoints(unittest.TestCase):
                 == HTTPStatus.NOT_FOUND
             )
 
+    def test_active_run_limit_and_intermediate_progress_polling(self) -> None:
+        entered_step3 = threading.Event()
+        release_step3 = threading.Event()
+        scanner_seen = False
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal scanner_seen
+            xff = request.headers.get("x-forwarded-for", "")
+            ua = request.headers.get("user-agent", "")
+            if ua == SCANNER_USER_AGENT:
+                scanner_seen = True
+                return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
+            if scanner_seen and xff.startswith("198.51.100."):
+                entered_step3.set()
+                release_step3.wait(timeout=5.0)
+                return httpx.Response(
+                    HTTPStatus.FORBIDDEN,
+                    headers={"content-type": "text/html"},
+                    text=BLOCK_HTML,
+                )
+            return httpx.Response(
+                HTTPStatus.OK,
+                json={"service_name": "appsec-dogfooding-api-captest"},
+            )
+
+        def fake_get_client(*, headers: dict[str, str] | None = None) -> httpx.Client:
+            return _make_mock_client(handler, headers=headers)
+
+        env = {
+            "DOGFOODING_AAB_TRIGGER_ATTEMPTS": "1",
+            "DOGFOODING_AAB_TRIGGER_INTERVAL_SECONDS": "0",
+            "DOGFOODING_AAB_POLL_INTERVAL_SECONDS": "0.01",
+            "DOGFOODING_AAB_POLL_TIMEOUT_SECONDS": "5.0",
+            "DD_API_KEY": "",
+            "DD_APP_KEY": "",
+        }
+
+        with (
+            patch.dict(os.environ, env),
+            patch.object(web_app_module, "_MAX_ACTIVE_RUNS", 1),
+            patch.object(web_app_module, "_MAX_RUN_HISTORY", 1),
+            patch(
+                "traffic_generator.core.scenarios.automated_blocking.get_client",
+                side_effect=fake_get_client,
+            ),
+            patch(
+                "traffic_generator.core.model.get_client",
+                side_effect=fake_get_client,
+            ),
+            TestClient(app) as client,
+        ):
+            try:
+                first_resp = client.post(
+                    "/dogfooding/api/scenarios/automated_ip_blocking/runs"
+                )
+                assert first_resp.status_code == HTTPStatus.ACCEPTED
+                run_id = first_resp.json()["run_id"]
+
+                assert entered_step3.wait(timeout=5.0), (
+                    "Scenario did not reach step 3 within timeout"
+                )
+
+                # Intermediate progress shows steps 1-2 finished while step 3 runs
+                mid_resp = client.get(f"/dogfooding/api/runs/{run_id}")
+                assert mid_resp.status_code == HTTPStatus.OK
+                mid_payload = mid_resp.json()
+                assert mid_payload["status"] == "running"
+                assert [s["step_id"] for s in mid_payload["step_results"]] == [
+                    "verify_baseline_access",
+                    "trigger_scanner_detection_rule",
+                ]
+
+                # Second concurrent run rejected with 429 while active run stays visible
+                second_resp = client.post(
+                    "/dogfooding/api/scenarios/automated_ip_blocking/runs"
+                )
+                assert second_resp.status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+                still_visible = client.get(f"/dogfooding/api/runs/{run_id}")
+                assert still_visible.status_code == HTTPStatus.OK
+                assert still_visible.json()["status"] == "running"
+            finally:
+                release_step3.set()
+
+            deadline = time.monotonic() + 5.0
+            final_payload = client.get(f"/dogfooding/api/runs/{run_id}").json()
+            while final_payload["status"] == "running" and time.monotonic() < deadline:
+                time.sleep(0.02)
+                final_payload = client.get(f"/dogfooding/api/runs/{run_id}").json()
+
+            assert final_payload["status"] == "completed"
+            assert final_payload["outcome"] == "success"
+            assert len(final_payload["step_results"]) == 3
+
 
 class TestBackendRuleSchema(unittest.TestCase):
     def test_backend_rule_json_invariants(self) -> None:
@@ -421,6 +613,7 @@ class TestBackendRuleSchema(unittest.TestCase):
         query = queries[0]
         assert "playground-app" in query["query"]
         assert "appsec-dogfooding-api-*" in query["query"]
+        assert "@http.client_ip:198.51.100.*" in query["query"]
         assert query["groupByFields"] == ["@http.client_ip"]
         assert "dataSource" not in query
 
@@ -436,6 +629,278 @@ class TestBackendRuleSchema(unittest.TestCase):
                 duration = action["options"]["duration"]
                 assert duration == 900
                 assert duration > 0
+
+
+class _RuleStubHandler(BaseHTTPRequestHandler):
+    state: ClassVar[dict[str, Any]] = {}
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002, ARG002
+        return
+
+    def _send_json(self, code: int, payload: object) -> None:
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        self.state["requests"].append(("GET", parsed.path, parsed.query))
+        if parsed.path == "/api/v1/org":
+            if self.state["org_status"] != 200:
+                self._send_json(self.state["org_status"], {"errors": ["forbidden"]})
+                return
+            self._send_json(
+                200,
+                {"org": {"name": self.state["org_name"], "public_id": "pub-123"}},
+            )
+            return
+        if parsed.path == "/api/v2/security_monitoring/rules":
+            qs = parse_qs(parsed.query)
+            page_num = int(qs.get("page[number]", ["0"])[0])
+            page_size = int(qs.get("page[size]", ["100"])[0])
+            start = page_num * page_size
+            chunk = self.state["rules"][start : start + page_size]
+            self._send_json(200, {"data": chunk})
+            return
+        self._send_json(404, {"errors": ["not found"]})
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        self.state["requests"].append(("POST", self.path, ""))
+        new_rule = {"id": "rule-created-1", **payload}
+        self.state["rules"].append(new_rule)
+        self._send_json(201, new_rule)
+
+    def do_PUT(self) -> None:
+        length = int(self.headers.get("Content-Length", "0"))
+        payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        self.state["requests"].append(("PUT", self.path, ""))
+        self.state["put_payloads"].append(payload)
+        rule_id = self.path.rsplit("/", 1)[-1]
+        self._send_json(200, {"id": rule_id, **payload})
+
+    def do_DELETE(self) -> None:
+        self.state["requests"].append(("DELETE", self.path, ""))
+        rule_id = self.path.rsplit("/", 1)[-1]
+        before = len(self.state["rules"])
+        self.state["rules"] = [r for r in self.state["rules"] if r.get("id") != rule_id]
+        if len(self.state["rules"]) < before:
+            self.send_response(204)
+            self.end_headers()
+        else:
+            self._send_json(404, {"errors": ["not found"]})
+
+
+class TestRuleAndDetonateScripts(unittest.TestCase):
+    def _start_stub_server(
+        self,
+        handler_cls: type[BaseHTTPRequestHandler],
+    ) -> tuple[ThreadingHTTPServer, str]:
+        server = ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        host, port = server.server_address[:2]
+        return server, f"http://{host}:{port}"
+
+    def test_create_and_delete_scripts_against_stub_api(self) -> None:
+        state: dict[str, Any] = {
+            "org_name": "aab-sandbox-test",
+            "org_status": 200,
+            "rules": [],
+            "requests": [],
+            "put_payloads": [],
+        }
+        handler_cls = type(
+            "_BoundRuleStubHandler", (_RuleStubHandler,), {"state": state}
+        )
+        server, base_url = self._start_stub_server(handler_cls)
+        env = {
+            **os.environ,
+            "DD_API_KEY": "stub-api",
+            "DD_APP_KEY": "stub-app",
+            "DD_SITE": "datadoghq.com",
+            "DD_API_BASE_URL": base_url,
+        }
+        try:
+            # 1. Refuse org2 without issuing POST/PUT
+            state["org_name"] = "Datadog (org2)"
+            res_org2 = subprocess.run(  # noqa: S603
+                [str(CREATE_RULE_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_org2.returncode != 0
+            assert "Refusing to run against shared/production org" in res_org2.stderr
+            assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
+
+            # 2. Fail safely when org lookup returns 403
+            state["org_name"] = "aab-sandbox-test"
+            state["org_status"] = 403
+            res_unverified = subprocess.run(  # noqa: S603
+                [str(CREATE_RULE_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_unverified.returncode != 0
+            assert "Could not verify target Datadog org" in res_unverified.stderr
+
+            # 3. Create rule on dedicated test org
+            state["org_status"] = 200
+            state["requests"].clear()
+            res_create = subprocess.run(  # noqa: S603
+                [str(CREATE_RULE_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_create.returncode == 0, res_create.stderr
+            assert "Target Datadog org: aab-sandbox-test" in res_create.stdout
+            assert any(m == "POST" for m, _, _ in state["requests"])
+
+            # 4. Re-running updates existing rule via PUT (without .type)
+            state["requests"].clear()
+            res_update = subprocess.run(  # noqa: S603
+                [str(CREATE_RULE_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_update.returncode == 0, res_update.stderr
+            assert any(
+                m == "PUT" and p.endswith("/rule-created-1")
+                for m, p, _ in state["requests"]
+            )
+            assert "type" not in state["put_payloads"][-1]
+
+            # 5. --skip-if-exists makes no POST/PUT
+            state["requests"].clear()
+            res_skip = subprocess.run(  # noqa: S603
+                [str(CREATE_RULE_SCRIPT), "--skip-if-exists"],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_skip.returncode == 0, res_skip.stderr
+            assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
+
+            # 6. delete-rule.sh paginates to page 2 (index 1) and deletes match
+            state["rules"] = [
+                {"id": f"other-{i}", "name": f"Other {i}", "tags": []}
+                for i in range(100)
+            ] + [
+                {
+                    "id": "rule-on-page-2",
+                    "name": "[AAB test] Playground automated IP blocking",
+                    "tags": ["purpose:aab-e2e-test"],
+                }
+            ]
+            state["requests"].clear()
+            res_delete = subprocess.run(  # noqa: S603
+                [str(DELETE_RULE_SCRIPT)],
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_delete.returncode == 0, res_delete.stderr
+            assert any(
+                m == "DELETE" and p.endswith("/rule-on-page-2")
+                for m, p, _ in state["requests"]
+            )
+            assert all(r["id"] != "rule-on-page-2" for r in state["rules"])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_detonate_script_fails_fast_on_unreachable_and_preblocked_attacker(
+        self,
+    ) -> None:
+        # 1. Unreachable target fails fast with single 000 handling (not 000000)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.bind(("127.0.0.1", 0))
+            unused_port = sock.getsockname()[1]
+
+        res_unreachable = subprocess.run(  # noqa: S603
+            [
+                str(DETONATE_SCRIPT),
+                "--target",
+                f"http://127.0.0.1:{unused_port}",
+                "--attacker-ip",
+                "198.51.100.10",
+                "--benign-ip",
+                "203.0.113.10",
+                "--attempts",
+                "1",
+                "--timeout",
+                "5",
+                "--no-cleanup",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res_unreachable.returncode != 0
+        assert "Cannot reach" in res_unreachable.stderr
+        assert "000000" not in res_unreachable.stdout + res_unreachable.stderr
+
+        # 2. Already-blocked attacker IP fails fast in preflight before Phase 1
+        scanner_requests = 0
+
+        class PreBlockedHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002, ARG002
+                return
+
+            def do_GET(self) -> None:
+                nonlocal scanner_requests
+                ua = self.headers.get("User-Agent", "")
+                xff = self.headers.get("X-Forwarded-For", "")
+                if ua == SCANNER_USER_AGENT:
+                    scanner_requests += 1
+                if xff == "198.51.100.10":
+                    self.send_response(403)
+                else:
+                    self.send_response(200)
+                self.end_headers()
+
+        server, base_url = self._start_stub_server(PreBlockedHandler)
+        try:
+            res_preblocked = subprocess.run(  # noqa: S603
+                [
+                    str(DETONATE_SCRIPT),
+                    "--target",
+                    base_url,
+                    "--attacker-ip",
+                    "198.51.100.10",
+                    "--benign-ip",
+                    "203.0.113.10",
+                    "--attempts",
+                    "1",
+                    "--timeout",
+                    "5",
+                    "--no-cleanup",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert res_preblocked.returncode != 0
+            assert "already blocked (HTTP 403)" in res_preblocked.stderr
+            assert "ipAttacker=198.51.100.10" in res_preblocked.stderr
+            assert scanner_requests == 0
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

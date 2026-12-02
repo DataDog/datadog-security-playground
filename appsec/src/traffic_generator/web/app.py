@@ -27,6 +27,7 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 TEMPLATES_DIR = BASE_DIR / "templates"
 _MAX_RUN_HISTORY = 100
+_MAX_ACTIVE_RUNS = 10
 
 app = FastAPI(
     title="AppSec Dogfooding",
@@ -134,16 +135,15 @@ def _serialize_step_result(
     }
 
 
-def _evict_runs_if_needed() -> None:
+def _evict_finished_runs_if_needed() -> None:
     while len(_RUNS) > _MAX_RUN_HISTORY:
         finished_key = next(
             (key for key, record in _RUNS.items() if record.status != "running"),
             None,
         )
-        if finished_key is not None:
-            del _RUNS[finished_key]
-        else:
-            _RUNS.popitem(last=False)
+        if finished_key is None:
+            break
+        del _RUNS[finished_key]
 
 
 def _execute_run_in_background(
@@ -167,6 +167,7 @@ def _execute_run_in_background(
                 record.status = "failed"
                 record.outcome = "failure"
                 record.error = f"Failed to run scenario '{scenario_name}': {error}"
+            _evict_finished_runs_if_needed()
         return
 
     step_results = [
@@ -180,6 +181,7 @@ def _execute_run_in_background(
             record.datadog_link = run_result.datadog_link
             record.outcome = _overall_outcome(outcomes)
             record.status = "completed"
+        _evict_finished_runs_if_needed()
 
 
 @app.get("/", include_in_schema=False)
@@ -251,8 +253,19 @@ def dogfooding_scenario_start_run_api(
     run_id = uuid4().hex
     record = _RunRecord(run_id=run_id, scenario_name=scenario_class.scenario_name())
     with _RUNS_LOCK:
+        active_runs = sum(
+            1 for existing in _RUNS.values() if existing.status == "running"
+        )
+        if active_runs >= _MAX_ACTIVE_RUNS:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=(
+                    f"Too many active scenario runs (limit: {_MAX_ACTIVE_RUNS}). "
+                    "Wait for an in-progress run to finish."
+                ),
+            )
         _RUNS[run_id] = record
-        _evict_runs_if_needed()
+        _evict_finished_runs_if_needed()
         initial_payload = record.as_payload()
 
     worker = Thread(

@@ -195,15 +195,21 @@ echo ""
 http_get_status() {
     local ip="$1"
     local ua="$2"
-    curl -sS -o /dev/null -w "%{http_code}" \
+    local code
+    code="$(curl -sS -o /dev/null -w "%{http_code}" \
         --connect-timeout 5 \
         --max-time 10 \
         -H "X-Forwarded-For: ${ip}" \
         -A "$ua" \
-        "$TARGET" || echo "000"
+        "$TARGET" 2>/dev/null || true)"
+    if [[ "$code" =~ ^[0-9]{3}$ ]]; then
+        printf '%s\n' "$code"
+    else
+        printf '000\n'
+    fi
 }
 
-printf '%b\n' "${BLUE}[Pre-flight] Checking target reachability at ${TARGET}...${NC}"
+printf '%b\n' "${BLUE}[Pre-flight] Checking baseline reachability at ${TARGET} for both IPs...${NC}"
 preflight_benign="$(http_get_status "$BENIGN_IP" "playground-preflight/1.0")"
 if [ "$preflight_benign" = "000" ]; then
     printf '%b\n' "${RED}✗ Cannot reach ${TARGET}.${NC}" >&2
@@ -211,7 +217,27 @@ if [ "$preflight_benign" = "000" ]; then
     echo "  kubectl port-forward -n playground deployments/playground-app 5000:5000" >&2
     exit 1
 fi
-printf '%b\n' "${GREEN}✓ Target reachable (benign IP HTTP ${preflight_benign}).${NC}"
+if [ "$preflight_benign" != "200" ]; then
+    printf '%b\n' "${RED}✗ Pre-flight failed: benign IP ${BENIGN_IP} returned HTTP ${preflight_benign} (expected 200).${NC}" >&2
+    exit 1
+fi
+
+preflight_attacker="$(http_get_status "$ATTACKER_IP" "playground-preflight/1.0")"
+if [ "$preflight_attacker" = "000" ]; then
+    printf '%b\n' "${RED}✗ Cannot reach ${TARGET} for attacker IP ${ATTACKER_IP}.${NC}" >&2
+    exit 1
+fi
+if [ "$preflight_attacker" = "403" ]; then
+    printf '%b\n' "${RED}✗ Pre-flight failed: attacker IP ${ATTACKER_IP} is already blocked (HTTP 403) before Phase 1.${NC}" >&2
+    echo "Pick a different --attacker-ip in 198.51.100.1-254 or unblock it first:" >&2
+    echo "  ${UNBLOCK_URL}" >&2
+    exit 1
+fi
+if [ "$preflight_attacker" != "200" ]; then
+    printf '%b\n' "${RED}✗ Pre-flight failed: attacker IP ${ATTACKER_IP} returned HTTP ${preflight_attacker} (expected 200).${NC}" >&2
+    exit 1
+fi
+printf '%b\n' "${GREEN}✓ Baseline verified: attacker (${ATTACKER_IP}) and benign (${BENIGN_IP}) both returned HTTP 200.${NC}"
 echo ""
 
 # ----------------------------------------------------------------------------
