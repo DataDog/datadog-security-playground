@@ -257,13 +257,21 @@ class Scenario(ABC):
         except IndexError, KeyError, ValueError:
             return None
 
-    def execute(self) -> ScenarioRunResult:
+    def current_source_ip(self) -> str:
+        return self.source_ip
+
+    def execute(
+        self,
+        *,
+        on_step_complete: Callable[[StepExecutionResult], None] | None = None,
+    ) -> ScenarioRunResult:
         service_name = self.resolve_service_name()
         self.before()
         try:
             return self.execute_steps(
                 steps=self.steps(),
                 service_name=service_name,
+                on_step_complete=on_step_complete,
             )
         finally:
             self.after()
@@ -273,6 +281,7 @@ class Scenario(ABC):
         *,
         steps: tuple[Step, ...],
         service_name: str | None = None,
+        on_step_complete: Callable[[StepExecutionResult], None] | None = None,
     ) -> ScenarioRunResult:
         results: list[StepExecutionResult] = []
         for step in steps:
@@ -282,21 +291,22 @@ class Scenario(ABC):
             try:
                 summary = step()
             except AppSecBlockedError:
-                summary = blocked_by_appsec_step_summary(self.source_ip)
+                summary = blocked_by_appsec_step_summary(self.current_source_ip())
                 blocked_error = True
 
             duration_ms = int((time.perf_counter() - started_at) * 1000)
-            results.append(
-                StepExecutionResult(
-                    step_id=metadata.id,
-                    step_display_name=metadata.display_name,
-                    step_description=metadata.description,
-                    duration_ms=duration_ms,
-                    outcome=summary.outcome,
-                    summary=summary.summary,
-                    meta=summary.meta,
-                ),
+            step_result = StepExecutionResult(
+                step_id=metadata.id,
+                step_display_name=metadata.display_name,
+                step_description=metadata.description,
+                duration_ms=duration_ms,
+                outcome=summary.outcome,
+                summary=summary.summary,
+                meta=summary.meta,
             )
+            results.append(step_result)
+            if on_step_complete is not None:
+                on_step_complete(step_result)
             if blocked_error:
                 break
 
