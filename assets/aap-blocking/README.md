@@ -31,7 +31,7 @@ Additional org requirements for automated blocking to take effect:
 
 - **Name**: `[AAB test] Playground automated IP blocking`
 - **Tag**: `purpose:aab-e2e-test`
-- **Query**: `service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner @http.client_ip:11.51.100.*` (strictly scoped to `11.51.100.0/24` unrouted DoD dark space — RFC 5737 ranges are safeguarded by AAP — so real client IPs can never match)
+- **Query**: `service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner @http.client_ip:11.51.100.*` (scoped to `11.51.100.0/24` inside `11.0.0.0/8`, which is IANA-assigned to DoD and unrouted on the public internet, matching `random_public_ipv4()` in `appsec/`, and chosen because AAP safeguards RFC 5737 documentation ranges)
 - **Grouping**: `@http.client_ip`
 - **Trigger**: `a > 5` within a 60-second evaluation window
 - **Action**: `block_ip` with `duration: 900` (15 minutes; Datadog rounds expiration up to the next 5-minute boundary, so effective expiry is 15–20 minutes)

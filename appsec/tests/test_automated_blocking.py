@@ -1,8 +1,10 @@
 import ipaddress
 import json
 import os
+import shutil
 import socket
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
@@ -912,6 +914,57 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
         )
         assert safeguarded_attacker.returncode != 0
         assert "11.51.100.1-254" in safeguarded_attacker.stderr
+
+    def test_standalone_detonate_ignores_prefix_env_overrides(self) -> None:
+        request_count = 0
+
+        class CountingHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002, ARG002
+                return
+
+            def do_GET(self) -> None:
+                nonlocal request_count
+                request_count += 1
+                self.send_response(200)
+                self.end_headers()
+
+        server, base_url = self._start_stub_server(CountingHandler)
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                standalone = Path(tmpdir) / "detonate.sh"
+                shutil.copy2(DETONATE_SCRIPT, standalone)
+                env = {
+                    **os.environ,
+                    "AAP_ATTACKER_IP_PREFIX": "192.0.2",
+                    "AAP_BENIGN_IP_PREFIX": "192.0.2",
+                }
+                for attacker_ip, benign_ip, expected_err in (
+                    ("192.0.2.42", "203.0.113.10", "11.51.100.1-254"),
+                    ("11.51.100.10", "192.0.2.43", "203.0.113.1-254"),
+                ):
+                    res = self._run_script(
+                        standalone,
+                        [
+                            "--target",
+                            base_url,
+                            "--attacker-ip",
+                            attacker_ip,
+                            "--benign-ip",
+                            benign_ip,
+                            "--attempts",
+                            "1",
+                            "--timeout",
+                            "5",
+                            "--no-cleanup",
+                        ],
+                        env,
+                    )
+                    assert res.returncode != 0
+                    assert expected_err in res.stderr
+            assert request_count == 0
+        finally:
+            server.shutdown()
+            server.server_close()
 
     def test_rule_scripts_org_guard_fails_closed_for_create_and_delete(self) -> None:
         state: dict[str, Any] = {

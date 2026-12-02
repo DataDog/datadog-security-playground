@@ -25,9 +25,10 @@ SHARED_LIB="${SCRIPT_DIR}/../../assets/aap-blocking/lib.sh"
 if [ -f "$SHARED_LIB" ]; then
     # shellcheck source=../../assets/aap-blocking/lib.sh
     source "$SHARED_LIB"
+else
+    readonly AAP_ATTACKER_IP_PREFIX="11.51.100"
+    readonly AAP_BENIGN_IP_PREFIX="203.0.113"
 fi
-AAP_ATTACKER_IP_PREFIX="${AAP_ATTACKER_IP_PREFIX:-11.51.100}"
-AAP_BENIGN_IP_PREFIX="${AAP_BENIGN_IP_PREFIX:-203.0.113}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
