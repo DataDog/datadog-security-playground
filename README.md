@@ -272,12 +272,13 @@ kubectl exec -it -n playground deploy/playground-app -- /scenarios/findings-gene
 - **Prerequisites**:
   - **Dedicated test org only — NEVER run against `org2` or production orgs** (denylist is org-wide with a 2,500-entry default cap per type).
   - App and API Protection (AAP) enabled and **Remote Configuration enabled for both the org and the API key**.
-  - Create the custom rule first: `./assets/aap-blocking/create-rule.sh` (requires `DD_API_KEY`, `DD_APP_KEY` with `security_monitoring_rules_read` + `security_monitoring_rules_write`, and `DD_SITE`).
+  - Create the custom rule first: `./assets/aap-blocking/create-rule.sh` (requires `DD_API_KEY`, `DD_APP_KEY` with `security_monitoring_rules_read` + `security_monitoring_rules_write`, `DD_SITE`, and `DD_TEST_ORG_ID=<test-org-public-id>`).
   - Port-forward `playground-app` (`kubectl port-forward -n playground deployments/playground-app 5000:5000`).
 
 **How to Run:**
 ```bash
-# 1. Create the custom AAP blocking rule (idempotent)
+# 1. Create the custom AAP blocking rule (idempotent; requires DD_TEST_ORG_ID)
+export DD_TEST_ORG_ID=<your-test-org-public-id>
 ./assets/aap-blocking/create-rule.sh
 
 # 2. Port-forward playground-app

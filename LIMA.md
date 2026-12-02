@@ -184,9 +184,10 @@ The Lima/Colima deployment comes pre-configured for AAP Automated Attacker Block
 
 1. **Dedicated test org** with **App and API Protection (AAP)** enabled.
 2. **Remote Configuration enabled** for both the **organization** and the **API key** used by the Datadog Agent.
-3. `DD_SITE`, `DD_API_KEY`, and `DD_APP_KEY` exported (`DD_APP_KEY` needs `security_monitoring_rules_read` and `security_monitoring_rules_write`).
+3. `DD_SITE`, `DD_API_KEY`, `DD_APP_KEY` (`security_monitoring_rules_read` and `security_monitoring_rules_write`), and `DD_TEST_ORG_ID` (your test org's `public_id`, verified fail-closed by both `create-rule.sh` and `delete-rule.sh`) exported.
 4. Create the custom AAP blocking rule (idempotent):
    ```bash
+   export DD_TEST_ORG_ID=<your-test-org-public-id>
    ./assets/aap-blocking/create-rule.sh
    ```
 

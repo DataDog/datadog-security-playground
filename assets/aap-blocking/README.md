@@ -16,6 +16,7 @@ Export these environment variables targeting your dedicated test org:
 export DD_SITE=datadoghq.com
 export DD_API_KEY=<your test org API key>
 export DD_APP_KEY=<your test org application key>
+export DD_TEST_ORG_ID=<your test org public_id>
 ```
 
 Required `DD_APP_KEY` scopes:
@@ -44,7 +45,7 @@ Additional org requirements for automated blocking to take effect:
 ./assets/aap-blocking/create-rule.sh
 ```
 
-Before writing, `create-rule.sh` validates `backend-rule.json` (RFC 5737 IP scope and exact `900`s block duration) and queries `GET /api/v1/org` to print the target org and refuse `org2` or shared production orgs (pass `--allow-unverified-org` only if org metadata lookup is unavailable and you have independently confirmed the target org). If a rule with the same name or tag `purpose:aab-e2e-test` already exists, `create-rule.sh` updates it in place via `PUT /api/v2/security_monitoring/rules/<id>`. To leave an existing rule untouched:
+Before mutating anything, both `create-rule.sh` and `delete-rule.sh` query `GET /api/v1/org` and fail closed unless the authenticated org's `public_id` matches `DD_TEST_ORG_ID` (or `--test-org-id <public_id>`) and is not a shared/production org such as `org2`. `create-rule.sh` also validates `backend-rule.json` (RFC 5737 IP scope and exact `900`s block duration). If a rule with the same name or tag `purpose:aab-e2e-test` already exists, `create-rule.sh` updates it in place via `PUT /api/v2/security_monitoring/rules/<id>`. To leave an existing rule untouched:
 
 ```bash
 ./assets/aap-blocking/create-rule.sh --skip-if-exists

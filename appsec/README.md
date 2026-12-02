@@ -70,9 +70,10 @@ The **Protection → Automated IP Blocking (/health)** scenario verifies Datadog
 ### Additional Prerequisites
 
 1. Enable **App and API Protection (AAP)** and **Remote Configuration** on both the **test org** and the **API key**.
-2. From this `appsec/` directory, create the custom AAP blocking rule (requires `DD_APP_KEY` with `security_monitoring_rules_read` and `security_monitoring_rules_write` scopes):
+2. From this `appsec/` directory, create the custom AAP blocking rule (requires `DD_APP_KEY` with `security_monitoring_rules_read` and `security_monitoring_rules_write` scopes, plus `DD_TEST_ORG_ID` set to your test org's `public_id`):
    ```bash
    export DD_APP_KEY="<your_test_org_app_key>"
+   export DD_TEST_ORG_ID="<your_test_org_public_id>"
    ../assets/aap-blocking/create-rule.sh
    ```
 3. `appsec/docker-compose.yml` already configures `DD_TRACE_CLIENT_IP_HEADER=x-forwarded-for`, `DD_REMOTE_CONFIGURATION_ENABLED=true`, and 5-second Remote Configuration polling.

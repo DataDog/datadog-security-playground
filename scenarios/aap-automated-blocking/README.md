@@ -23,6 +23,7 @@ This scenario validates Datadog App and API Protection (AAP) **Automated Attacke
    export DD_SITE=datadoghq.com
    export DD_API_KEY=<test org API key>
    export DD_APP_KEY=<test org App key with security_monitoring_rules_read + security_monitoring_rules_write>
+   export DD_TEST_ORG_ID=<test org public_id>
    ./assets/aap-blocking/create-rule.sh
    ```
 4. Port-forward `playground-app`:

@@ -3,10 +3,11 @@
 set -euo pipefail
 
 RULE_ID=""
+TEST_ORG_ID="${DD_TEST_ORG_ID:-}"
 
 show_help() {
     cat <<EOF
-Usage: $0 [--rule-id <id> | <id>]
+Usage: $0 [--test-org-id <public_id>] [--rule-id <id> | <id>]
 
 Delete the Datadog AAP automated IP blocking detection rule created by
 create-rule.sh. If no rule ID is provided, looks up rules matching the rule
@@ -14,19 +15,30 @@ name in backend-rule.json or tag 'purpose:aab-e2e-test' and deletes them.
 Exits 0 cleanly if no matching rule exists.
 
 OPTIONS:
-  --rule-id ID   Delete a specific security monitoring rule ID directly
-  -h, --help     Show this help message
+  --test-org-id PUBLIC_ID  Expected Datadog test org public_id (defaults to DD_TEST_ORG_ID)
+  --rule-id ID             Delete a specific security monitoring rule ID directly
+  -h, --help               Show this help message
 
 REQUIRED ENVIRONMENT VARIABLES:
-  DD_API_KEY     Datadog API key
-  DD_APP_KEY     Datadog Application key with security_monitoring_rules_read
-                 and security_monitoring_rules_write scopes
-  DD_SITE        Datadog site (e.g. datadoghq.com, datadoghq.eu)
+  DD_API_KEY               Datadog API key (dedicated test org only; NEVER org2)
+  DD_APP_KEY               Datadog Application key with security_monitoring_rules_read
+                           and security_monitoring_rules_write scopes
+  DD_SITE                  Datadog site (e.g. datadoghq.com, datadoghq.eu)
+  DD_TEST_ORG_ID           Expected test org public_id (verified via GET /api/v1/org;
+                           can also be passed via --test-org-id)
 EOF
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --test-org-id)
+            if [ $# -lt 2 ] || [ -z "$2" ]; then
+                echo "Error: --test-org-id requires a value." >&2
+                exit 1
+            fi
+            TEST_ORG_ID="$2"
+            shift 2
+            ;;
         --rule-id)
             if [ $# -lt 2 ] || [ -z "$2" ]; then
                 echo "Error: --rule-id requires a value." >&2
@@ -60,6 +72,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib.sh"
 
 require_common_env
+verify_test_org "$TEST_ORG_ID"
 
 RULE_FILE="$SCRIPT_DIR/backend-rule.json"
 

@@ -209,6 +209,43 @@ http_get_status() {
     fi
 }
 
+# Echoes "<http_code> <is_appsec_block:true|false>"
+http_probe_block() {
+    local ip="$1"
+    local ua="$2"
+    local headers_file body_file code is_block content_type body_lower
+    headers_file="$(mktemp)"
+    body_file="$(mktemp)"
+
+    code="$(curl -sS -D "$headers_file" -o "$body_file" -w "%{http_code}" \
+        --connect-timeout 5 \
+        --max-time 10 \
+        -H "X-Forwarded-For: ${ip}" \
+        -A "$ua" \
+        "$TARGET" 2>/dev/null || true)"
+    if ! [[ "$code" =~ ^[0-9]{3}$ ]]; then
+        code="000"
+    fi
+
+    is_block="false"
+    if [ "$code" = "403" ]; then
+        content_type="$(grep -i '^content-type:' "$headers_file" | tail -n 1 | tr '[:upper:]' '[:lower:]' || true)"
+        if [ -z "$content_type" ] || [[ "$content_type" == *"text/html"* ]] || [[ "$content_type" == *"application/json"* ]]; then
+            body_lower="$(tr '[:upper:]' '[:lower:]' < "$body_file")"
+            if [[ "$body_lower" == *"you've been blocked"* ]] || \
+               [[ "$body_lower" == *"your request has been blocked"* ]] || \
+               [[ "$body_lower" == *"security provided by datadog"* ]] || \
+               [[ "$body_lower" == *"datadoghq"* ]] || \
+               [[ "$body_lower" == *"security-response"* ]]; then
+                is_block="true"
+            fi
+        fi
+    fi
+
+    rm -f "$headers_file" "$body_file"
+    printf '%s %s\n' "$code" "$is_block"
+}
+
 printf '%b\n' "${BLUE}[Pre-flight] Checking baseline reachability at ${TARGET} for both IPs...${NC}"
 preflight_benign="$(http_get_status "$BENIGN_IP" "playground-preflight/1.0")"
 if [ "$preflight_benign" = "000" ]; then
@@ -261,20 +298,26 @@ printf '%b\n' "${CYAN}Expecting: attacker (${ATTACKER_IP}) -> HTTP 403, benign (
 
 start_epoch="$(date +%s)"
 blocked=false
+plain_403_seen=false
 
 while true; do
     now_epoch="$(date +%s)"
     elapsed=$((now_epoch - start_epoch))
 
-    attacker_status="$(http_get_status "$ATTACKER_IP" "playground-clean-probe/1.0")"
+    read -r attacker_status attacker_is_appsec_block <<< "$(http_probe_block "$ATTACKER_IP" "playground-clean-probe/1.0")"
     benign_status="$(http_get_status "$BENIGN_IP" "playground-clean-probe/1.0")"
 
-    printf "  [+%3ds] attacker (%s) -> HTTP %s | benign (%s) -> HTTP %s\n" \
-        "$elapsed" "$ATTACKER_IP" "$attacker_status" "$BENIGN_IP" "$benign_status"
+    printf "  [+%3ds] attacker (%s) -> HTTP %s (appsec_block=%s) | benign (%s) -> HTTP %s\n" \
+        "$elapsed" "$ATTACKER_IP" "$attacker_status" "$attacker_is_appsec_block" "$BENIGN_IP" "$benign_status"
 
-    if [ "$attacker_status" = "403" ] && [ "$benign_status" = "200" ]; then
+    if [ "$attacker_status" = "403" ] && [ "$attacker_is_appsec_block" = "true" ] && [ "$benign_status" = "200" ]; then
         blocked=true
         break
+    fi
+
+    if [ "$attacker_status" = "403" ] && [ "$attacker_is_appsec_block" != "true" ]; then
+        plain_403_seen=true
+        printf '%b\n' "${YELLOW}Warning: Attacker IP ${ATTACKER_IP} returned HTTP 403 without Datadog AppSec block markers (origin/proxy 403 is not treated as an AAP automated block); continuing to poll...${NC}"
     fi
 
     if [ "$benign_status" = "403" ]; then
@@ -295,7 +338,10 @@ done
 
 echo ""
 if [ "$blocked" != "true" ]; then
-    printf '%b\n' "${RED}✗ Timed out after ${TIMEOUT}s waiting for attacker=${ATTACKER_IP} (403) and benign=${BENIGN_IP} (200).${NC}" >&2
+    printf '%b\n' "${RED}✗ Timed out after ${TIMEOUT}s waiting for Datadog AppSec block on attacker=${ATTACKER_IP} (403) and benign=${BENIGN_IP} (200).${NC}" >&2
+    if [ "$plain_403_seen" = "true" ]; then
+        printf '%b\n' "${YELLOW}Note: Observed HTTP 403 without Datadog AppSec block markers; plain origin/proxy 403 responses do not verify AAP automated blocking.${NC}" >&2
+    fi
     echo "" >&2
     echo "Troubleshooting checklist:" >&2
     echo "  1. Rule created? Run: ./assets/aap-blocking/create-rule.sh" >&2

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SKIP_IF_EXISTS=false
-ALLOW_UNVERIFIED_ORG=false
+TEST_ORG_ID="${DD_TEST_ORG_ID:-}"
 
 show_help() {
     cat <<EOF
@@ -14,8 +14,8 @@ backend-rule.json. Idempotent: updates an existing matching rule in place
 unless --skip-if-exists is provided.
 
 OPTIONS:
+  --test-org-id PUBLIC_ID  Expected Datadog test org public_id (defaults to DD_TEST_ORG_ID)
   --skip-if-exists         Do not update if a matching rule already exists (exit 0)
-  --allow-unverified-org   Proceed if GET /api/v1/org fails (still refuses org2/prod)
   -h, --help               Show this help message
 
 REQUIRED ENVIRONMENT VARIABLES:
@@ -23,17 +23,23 @@ REQUIRED ENVIRONMENT VARIABLES:
   DD_APP_KEY               Datadog Application key with security_monitoring_rules_read
                            and security_monitoring_rules_write scopes
   DD_SITE                  Datadog site (e.g. datadoghq.com, datadoghq.eu)
+  DD_TEST_ORG_ID           Expected test org public_id (verified via GET /api/v1/org;
+                           can also be passed via --test-org-id)
 EOF
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        --test-org-id)
+            if [ $# -lt 2 ] || [ -z "$2" ]; then
+                echo "Error: --test-org-id requires a value." >&2
+                exit 1
+            fi
+            TEST_ORG_ID="$2"
+            shift 2
+            ;;
         --skip-if-exists)
             SKIP_IF_EXISTS=true
-            shift
-            ;;
-        --allow-unverified-org)
-            ALLOW_UNVERIFIED_ORG=true
             shift
             ;;
         -h|--help)
@@ -67,7 +73,7 @@ echo "2,500 entries per type). Target site: ${DD_SITE}"
 echo "============================================================================"
 
 validate_rule_payload "$RULE_FILE"
-verify_test_org "$ALLOW_UNVERIFIED_ORG"
+verify_test_org "$TEST_ORG_ID"
 
 RULE_NAME="$(jq -r '.name' "$RULE_FILE")"
 

@@ -706,7 +706,122 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
         host, port = server.server_address[:2]
         return server, f"http://{host}:{port}"
 
-    def test_create_and_delete_scripts_against_stub_api(self) -> None:
+    def _run_script(
+        self,
+        script: Path,
+        args: list[str],
+        env: dict[str, str],
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603
+            [str(script), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def test_rule_scripts_reject_non_loopback_base_url_and_bad_site(self) -> None:
+        base_env = {
+            **os.environ,
+            "DD_API_KEY": "stub-api",
+            "DD_APP_KEY": "stub-app",
+            "DD_SITE": "datadoghq.com",
+            "DD_TEST_ORG_ID": "pub-123",
+        }
+        for script in (CREATE_RULE_SCRIPT, DELETE_RULE_SCRIPT):
+            bad_url = self._run_script(
+                script,
+                [],
+                {**base_env, "DD_API_BASE_URL": "https://evil.example.com"},
+            )
+            assert bad_url.returncode != 0
+            assert "restricted to loopback" in bad_url.stderr
+
+            bad_site = self._run_script(
+                script,
+                [],
+                {**base_env, "DD_SITE": "datadoghq.com/evil", "DD_API_BASE_URL": ""},
+            )
+            assert bad_site.returncode != 0
+            assert "not a valid hostname" in bad_site.stderr
+
+    def test_rule_scripts_org_guard_fails_closed_for_create_and_delete(self) -> None:
+        state: dict[str, Any] = {
+            "org_name": "aab-sandbox-test",
+            "org_status": 200,
+            "rules": [
+                {"id": "existing-1", "name": "x", "tags": ["purpose:aab-e2e-test"]}
+            ],
+            "requests": [],
+            "put_payloads": [],
+        }
+        handler_cls = type("_GuardStubHandler", (_RuleStubHandler,), {"state": state})
+        server, base_url = self._start_stub_server(handler_cls)
+        base_env = {
+            **os.environ,
+            "DD_API_KEY": "stub-api",
+            "DD_APP_KEY": "stub-app",
+            "DD_SITE": "datadoghq.com",
+            "DD_API_BASE_URL": base_url,
+            "DD_TEST_ORG_ID": "",
+        }
+        try:
+            for script in (CREATE_RULE_SCRIPT, DELETE_RULE_SCRIPT):
+                state["requests"].clear()
+                res_missing = self._run_script(script, [], base_env)
+                assert res_missing.returncode != 0
+                assert "DD_TEST_ORG_ID" in res_missing.stderr
+                assert state["requests"] == []
+
+                state["requests"].clear()
+                res_mismatch = self._run_script(
+                    script,
+                    [],
+                    {**base_env, "DD_TEST_ORG_ID": "different-org-id"},
+                )
+                assert res_mismatch.returncode != 0
+                assert "does not match expected DD_TEST_ORG_ID" in res_mismatch.stderr
+                assert not any(
+                    m in ("POST", "PUT", "DELETE") for m, _, _ in state["requests"]
+                )
+
+                state["org_status"] = 403
+                state["requests"].clear()
+                res_err = self._run_script(
+                    script,
+                    [],
+                    {**base_env, "DD_TEST_ORG_ID": "pub-123"},
+                )
+                assert res_err.returncode != 0
+                assert "Failing closed" in res_err.stderr
+                assert not any(
+                    m in ("POST", "PUT", "DELETE") for m, _, _ in state["requests"]
+                )
+                state["org_status"] = 200
+
+            state["org_name"] = "Datadog (org2)"
+            state["requests"].clear()
+            res_org2 = self._run_script(
+                CREATE_RULE_SCRIPT,
+                [],
+                {**base_env, "DD_TEST_ORG_ID": "pub-123"},
+            )
+            assert res_org2.returncode != 0
+            assert "Refusing to run against shared/production org" in res_org2.stderr
+            assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
+
+            res_removed_flag = self._run_script(
+                CREATE_RULE_SCRIPT,
+                ["--allow-unverified-org"],
+                {**base_env, "DD_TEST_ORG_ID": "pub-123"},
+            )
+            assert res_removed_flag.returncode != 0
+            assert "Unknown option" in res_removed_flag.stderr
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_create_and_delete_scripts_happy_path_and_pagination(self) -> None:
         state: dict[str, Any] = {
             "org_name": "aab-sandbox-test",
             "org_status": 200,
@@ -714,9 +829,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             "requests": [],
             "put_payloads": [],
         }
-        handler_cls = type(
-            "_BoundRuleStubHandler", (_RuleStubHandler,), {"state": state}
-        )
+        handler_cls = type("_HappyStubHandler", (_RuleStubHandler,), {"state": state})
         server, base_url = self._start_stub_server(handler_cls)
         env = {
             **os.environ,
@@ -724,57 +837,19 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             "DD_APP_KEY": "stub-app",
             "DD_SITE": "datadoghq.com",
             "DD_API_BASE_URL": base_url,
+            "DD_TEST_ORG_ID": "pub-123",
         }
         try:
-            # 1. Refuse org2 without issuing POST/PUT
-            state["org_name"] = "Datadog (org2)"
-            res_org2 = subprocess.run(  # noqa: S603
-                [str(CREATE_RULE_SCRIPT)],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            assert res_org2.returncode != 0
-            assert "Refusing to run against shared/production org" in res_org2.stderr
-            assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
-
-            # 2. Fail safely when org lookup returns 403
-            state["org_name"] = "aab-sandbox-test"
-            state["org_status"] = 403
-            res_unverified = subprocess.run(  # noqa: S603
-                [str(CREATE_RULE_SCRIPT)],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            assert res_unverified.returncode != 0
-            assert "Could not verify target Datadog org" in res_unverified.stderr
-
-            # 3. Create rule on dedicated test org
-            state["org_status"] = 200
-            state["requests"].clear()
-            res_create = subprocess.run(  # noqa: S603
-                [str(CREATE_RULE_SCRIPT)],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            res_create = self._run_script(CREATE_RULE_SCRIPT, [], env)
             assert res_create.returncode == 0, res_create.stderr
-            assert "Target Datadog org: aab-sandbox-test" in res_create.stdout
+            assert (
+                "Target Datadog org verified: aab-sandbox-test (public_id: pub-123"
+                in res_create.stdout
+            )
             assert any(m == "POST" for m, _, _ in state["requests"])
 
-            # 4. Re-running updates existing rule via PUT (without .type)
             state["requests"].clear()
-            res_update = subprocess.run(  # noqa: S603
-                [str(CREATE_RULE_SCRIPT)],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            res_update = self._run_script(CREATE_RULE_SCRIPT, [], env)
             assert res_update.returncode == 0, res_update.stderr
             assert any(
                 m == "PUT" and p.endswith("/rule-created-1")
@@ -782,19 +857,11 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             )
             assert "type" not in state["put_payloads"][-1]
 
-            # 5. --skip-if-exists makes no POST/PUT
             state["requests"].clear()
-            res_skip = subprocess.run(  # noqa: S603
-                [str(CREATE_RULE_SCRIPT), "--skip-if-exists"],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            res_skip = self._run_script(CREATE_RULE_SCRIPT, ["--skip-if-exists"], env)
             assert res_skip.returncode == 0, res_skip.stderr
             assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
 
-            # 6. delete-rule.sh paginates to page 2 (index 1) and deletes match
             state["rules"] = [
                 {"id": f"other-{i}", "name": f"Other {i}", "tags": []}
                 for i in range(100)
@@ -806,13 +873,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                 }
             ]
             state["requests"].clear()
-            res_delete = subprocess.run(  # noqa: S603
-                [str(DELETE_RULE_SCRIPT)],
-                env=env,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            res_delete = self._run_script(DELETE_RULE_SCRIPT, [], env)
             assert res_delete.returncode == 0, res_delete.stderr
             assert any(
                 m == "DELETE" and p.endswith("/rule-on-page-2")
@@ -901,6 +962,81 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def _run_detonate_phase2(
+        self,
+        *,
+        block_content_type: str,
+        block_body: str,
+    ) -> subprocess.CompletedProcess[str]:
+        scanner_seen = False
+
+        class Phase2Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002, ARG002
+                return
+
+            def do_GET(self) -> None:
+                nonlocal scanner_seen
+                ua = self.headers.get("User-Agent", "")
+                xff = self.headers.get("X-Forwarded-For", "")
+                if ua == SCANNER_USER_AGENT:
+                    scanner_seen = True
+                    self.send_response(200)
+                    self.end_headers()
+                    return
+                if scanner_seen and xff == "198.51.100.22":
+                    encoded = block_body.encode("utf-8")
+                    self.send_response(403)
+                    self.send_header("Content-Type", block_content_type)
+                    self.send_header("Content-Length", str(len(encoded)))
+                    self.end_headers()
+                    self.wfile.write(encoded)
+                    return
+                self.send_response(200)
+                self.end_headers()
+
+        server, base_url = self._start_stub_server(Phase2Handler)
+        try:
+            return subprocess.run(  # noqa: S603
+                [
+                    str(DETONATE_SCRIPT),
+                    "--target",
+                    base_url,
+                    "--attacker-ip",
+                    "198.51.100.22",
+                    "--benign-ip",
+                    "203.0.113.22",
+                    "--attempts",
+                    "1",
+                    "--interval",
+                    "1",
+                    "--timeout",
+                    "1",
+                    "--no-cleanup",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_detonate_script_requires_appsec_block_markers_in_phase2(self) -> None:
+        plain_res = self._run_detonate_phase2(
+            block_content_type="text/plain",
+            block_body="403 Forbidden by origin nginx",
+        )
+        assert plain_res.returncode != 0
+        assert "Automated IP blocking verified!" not in plain_res.stdout
+        assert "without Datadog AppSec block markers" in plain_res.stderr
+
+        appsec_res = self._run_detonate_phase2(
+            block_content_type="text/html; charset=utf-8",
+            block_body=BLOCK_HTML,
+        )
+        assert appsec_res.returncode == 0, appsec_res.stderr
+        assert "Automated IP blocking verified!" in appsec_res.stdout
 
 
 if __name__ == "__main__":

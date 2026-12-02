@@ -27,7 +27,20 @@ require_common_env() {
         exit 1
     fi
 
-    DD_API_BASE_URL="${DD_API_BASE_URL:-https://api.${DD_SITE}}"
+    if ! [[ "$DD_SITE" =~ ^[a-zA-Z0-9.-]+$ ]]; then
+        echo "Error: DD_SITE '${DD_SITE}' is not a valid hostname (expected ^[a-zA-Z0-9.-]+$)." >&2
+        exit 1
+    fi
+
+    if [ -n "${DD_API_BASE_URL:-}" ]; then
+        if ! [[ "$DD_API_BASE_URL" =~ ^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/.*)?$ ]]; then
+            echo "Error: DD_API_BASE_URL is restricted to loopback URLs (http://127.0.0.1, http://localhost, http://[::1]) for local testing." >&2
+            exit 1
+        fi
+    else
+        DD_API_BASE_URL="https://api.${DD_SITE}"
+    fi
+
     DD_API_BASE_URL="${DD_API_BASE_URL%/}"
     RULES_API_BASE="${DD_API_BASE_URL}/api/v2/security_monitoring/rules"
 }
@@ -50,9 +63,16 @@ validate_rule_payload() {
 }
 
 verify_test_org() {
-    local allow_unverified="${1:-false}"
+    local expected_org_id="${1:-}"
+    if [ -z "$expected_org_id" ]; then
+        echo "Error: Target test org public ID is required." >&2
+        echo "Export DD_TEST_ORG_ID=<your-test-org-public-id> or pass --test-org-id <public_id>." >&2
+        echo "Refusing to mutate rules without an explicit allowlisted test org ID." >&2
+        return 1
+    fi
+
     local org_url="${DD_API_BASE_URL}/api/v1/org"
-    local response http_status body org_entries
+    local response http_status body org_entries org_count
 
     response="$(curl -sS -G "$org_url" \
         -H "DD-API-KEY: ${DD_API_KEY}" \
@@ -63,51 +83,54 @@ verify_test_org() {
     body="$(printf '%s\n' "$response" | sed '/^HTTP_STATUS:/d')"
 
     if ! [[ "$http_status" =~ ^[0-9]{3}$ ]] || [ "$http_status" -lt 200 ] || [ "$http_status" -ge 300 ]; then
-        if [ "$allow_unverified" = "true" ]; then
-            echo "Warning: Could not verify target org via GET /api/v1/org (HTTP ${http_status:-000}); continuing due to --allow-unverified-org." >&2
-            return 0
-        fi
         echo "Error: Could not verify target Datadog org via GET /api/v1/org (HTTP ${http_status:-000})." >&2
-        echo "Refusing to mutate rules without verifying this is a dedicated test org (never org2/prod)." >&2
-        echo "Ensure DD_APP_KEY can read org metadata, or pass --allow-unverified-org only if you have independently confirmed the target org." >&2
+        echo "Failing closed: refusing to mutate rules without verifying authenticated org matches DD_TEST_ORG_ID." >&2
         return 1
     fi
 
     org_entries="$(printf '%s' "$body" | jq -r '
         if (.orgs | type == "array" and length > 0) then
-            .orgs[] | "\(.name // "")\t\(.public_id // "")"
-        elif (.org | type == "object") then
-            "\(.org.name // "")\t\(.org.public_id // "")"
+            .orgs[] | select((.public_id // "") != "") | "\(.name // "")\t\(.public_id)"
+        elif (.org | type == "object") and ((.org.public_id // "") != "") then
+            "\(.org.name // "")\t\(.org.public_id)"
         else
             empty
         end
     ' 2>/dev/null || true)"
 
     if [ -z "$org_entries" ]; then
-        if [ "$allow_unverified" = "true" ]; then
-            echo "Warning: GET /api/v1/org returned no org metadata; continuing due to --allow-unverified-org." >&2
-            return 0
-        fi
-        echo "Error: GET /api/v1/org returned no recognizable org metadata; refusing to mutate rules." >&2
+        echo "Error: GET /api/v1/org returned no recognizable org public_id; failing closed." >&2
+        return 1
+    fi
+
+    org_count="$(printf '%s\n' "$org_entries" | awk 'NF' | wc -l | tr -d ' ')"
+    if [ "$org_count" -ne 1 ]; then
+        echo "Error: GET /api/v1/org returned ${org_count} orgs; cannot unambiguously verify the authenticated org public_id. Failing closed." >&2
         return 1
     fi
 
     local org_name public_id lower_name
-    while IFS=$'\t' read -r org_name public_id; do
-        [ -z "$org_name" ] && [ -z "$public_id" ] && continue
-        echo "Target Datadog org: ${org_name:-<unnamed>} (public_id: ${public_id:-unknown}, site: ${DD_SITE})"
-        lower_name="$(printf '%s' "$org_name" | tr '[:upper:]' '[:lower:]')"
-        if [[ "$lower_name" =~ (^|[^a-z0-9])(org2|org-2|production|prod)([^a-z0-9]|$) ]] || \
-           [[ "$lower_name" == "datadog" ]] || \
-           [[ "$lower_name" == "datadog inc" ]] || \
-           [[ "$lower_name" == "datadog inc." ]]; then
-            echo "Error: Refusing to run against shared/production org '${org_name}' (public_id: ${public_id:-unknown})." >&2
-            echo "AAP automated IP blocking must only be configured in a dedicated test/sandbox org." >&2
-            return 1
-        fi
-    done <<EOF
+    IFS=$'\t' read -r org_name public_id <<EOF
 $org_entries
 EOF
+
+    lower_name="$(printf '%s' "$org_name" | tr '[:upper:]' '[:lower:]')"
+    if [[ "$lower_name" =~ (^|[^a-z0-9])(org2|org-2|production|prod)([^a-z0-9]|$) ]] || \
+       [[ "$lower_name" == "datadog" ]] || \
+       [[ "$lower_name" == "datadog inc" ]] || \
+       [[ "$lower_name" == "datadog inc." ]]; then
+        echo "Error: Refusing to run against shared/production org '${org_name}' (public_id: ${public_id})." >&2
+        echo "AAP automated IP blocking must only be configured in a dedicated test/sandbox org." >&2
+        return 1
+    fi
+
+    if [ "$public_id" != "$expected_org_id" ]; then
+        echo "Error: Authenticated org public_id '${public_id}' (name: '${org_name:-<unnamed>}') does not match expected DD_TEST_ORG_ID '${expected_org_id}'." >&2
+        echo "Failing closed: refusing to mutate rules in an unexpected org." >&2
+        return 1
+    fi
+
+    echo "Target Datadog org verified: ${org_name:-<unnamed>} (public_id: ${public_id}, site: ${DD_SITE})"
     return 0
 }
 
