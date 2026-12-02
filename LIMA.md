@@ -178,7 +178,7 @@ docker --context colima save datadog/datadog-security-playground:latest | docker
 
 The Lima/Colima deployment comes pre-configured for AAP Automated Attacker Blocking (`DD_REMOTE_CONFIGURATION_REFRESH_INTERVAL: "5s"` on the agent and `DD_TRACE_CLIENT_IP_HEADER: "x-forwarded-for"` + `DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS: "5"` on `playground-app`).
 
-> **⚠️ Dedicated test org only — NEVER run against `org2` or production orgs.** Automated IP blocking writes to the org-wide denylist (default capacity: 2,500 entries per type). All scenario IPs are restricted to RFC 5737 documentation ranges (`198.51.100.0/24` attacker, `203.0.113.0/24` benign) with a 15-minute block duration.
+> **⚠️ Dedicated test org only — NEVER run against `org2` or production orgs.** Automated IP blocking writes to the org-wide denylist (default capacity: 2,500 entries per type). Attacker IPs are restricted to `11.51.100.0/24` (unrouted DoD dark space matching `random_public_ipv4()`, because AAP safeguards RFC 5737 ranges) and benign IPs to RFC 5737 TEST-NET-3 (`203.0.113.0/24`), with a 15-minute block duration.
 
 ### Prerequisites
 
@@ -199,7 +199,7 @@ With `kubectl port-forward -n playground deployments/playground-app 5000:5000` r
 ./scenarios/aap-automated-blocking/detonate.sh
 ```
 
-The script sends 20 scanner requests from an RFC 5737 attacker IP, then polls every 10s (typical wait: 1–3 minutes) until the attacker receives `HTTP 403` while a benign RFC 5737 IP continues receiving `HTTP 200`. Verify the printed links in Datadog:
+The script sends 20 scanner requests from a `11.51.100.0/24` attacker IP, then polls every 10s (typical wait: 1–3 minutes) until the attacker receives `HTTP 403` while a benign RFC 5737 IP (`203.0.113.0/24`) continues receiving `HTTP 200`. Verify the printed links in Datadog:
 - **Security Signals**: filter by `purpose:aab-e2e-test`
 - **Denylist**: confirm the attacker IP shows **modified by Automated Protection**
 - **AAP Traces**: filter by `@appsec.blocked:true`
@@ -208,7 +208,7 @@ The script sends 20 scanner requests from an RFC 5737 attacker IP, then polls ev
 
 | Symptom | Likely Cause & Fix |
 |---------|--------------------|
-| Traces record the pod/node IP instead of `198.51.100.x` (or benign IP gets blocked) | `DD_TRACE_CLIENT_IP_HEADER=x-forwarded-for` is missing on `playground-app`. Re-apply `deploy/app.yaml` and rollout-restart `deployment/playground-app`. |
+| Traces record the pod/node IP instead of `11.51.100.x` (or benign IP gets blocked) | `DD_TRACE_CLIENT_IP_HEADER=x-forwarded-for` is missing on `playground-app`. Re-apply `deploy/app.yaml` and rollout-restart `deployment/playground-app`. |
 | Signal fires, but no denylist entry appears | Rule is missing a `block_ip` action, has a case/action mismatch, or the IP is passlisted. Re-run `./assets/aap-blocking/create-rule.sh`. |
 | IP appears in the denylist, but requests still return `HTTP 200` | Remote Configuration is disabled for the org or the API key, or tracer telemetry reports `remote_config_enabled: False`. Enable Remote Config on both the org and API key and restart the agent/pod. |
 | Denylist cap reached | Org-wide denylist reached the default 2,500 entries/type limit. Clean up stale entries from the denylist. |

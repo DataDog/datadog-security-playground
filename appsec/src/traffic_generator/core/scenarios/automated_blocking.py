@@ -1,3 +1,4 @@
+import ipaddress
 import os
 import random
 import re
@@ -10,6 +11,7 @@ import httpx
 
 from traffic_generator.core.model import (
     DATADOG_SITE,
+    PUBLIC_TEST_SOURCE_IP,
     AppSecBlockedError,
     Scenario,
     Step,
@@ -44,7 +46,13 @@ SUPPORTED_DATADOG_SITES = frozenset(
     }
 )
 
-RFC5737_ATTACKER_PREFIX = "198.51.100."
+# Attacker IPs use 11.51.100.0/24 (unrouted DoD dark space inside 11.0.0.0/8,
+# matching random_public_ipv4() in model.py) because AAP safeguards all RFC 5737
+# ranges and refuses to add them to the denylist.
+ATTACKER_IP_NETWORK = ipaddress.IPv4Network("11.51.100.0/24")
+ATTACKER_IP_PREFIX = "11.51.100."
+# Benign IPs remain in RFC 5737 TEST-NET-3 (never blocked).
+BENIGN_IP_NETWORK = ipaddress.IPv4Network("203.0.113.0/24")
 RFC5737_BENIGN_PREFIX = "203.0.113."
 
 DATADOG_BLOCK_TITLE_MARKERS = (
@@ -88,10 +96,28 @@ def is_datadog_appsec_block_response(response: httpx.Response | None) -> bool:
     return has_title and has_attribution
 
 
-def random_rfc5737_attacker_ip() -> str:
-    """Return a random host IPv4 address in RFC 5737 TEST-NET-2 (198.51.100.1-254)."""
-    octet = random.SystemRandom().randrange(1, 255)
-    return f"{RFC5737_ATTACKER_PREFIX}{octet}"
+def is_allowed_attacker_ip(ip: str) -> bool:
+    """Return True if *ip* is a host IPv4 address in 11.51.100.1-254."""
+    try:
+        addr = ipaddress.IPv4Address(ip)
+    except ValueError:
+        return False
+    return addr in ATTACKER_IP_NETWORK and addr.packed[-1] not in (0, 255)
+
+
+def random_attacker_ip() -> str:
+    """Return a random host IPv4 address in 11.51.100.1-254.
+
+    Uses unrouted DoD dark space (11.51.100.0/24) because AAP safeguards
+    RFC 5737 ranges and refuses to block them. Never returns
+    PUBLIC_TEST_SOURCE_IP.
+    """
+    rng = random.SystemRandom()
+    while True:
+        octet = rng.randrange(1, 255)
+        candidate = f"{ATTACKER_IP_PREFIX}{octet}"
+        if candidate != PUBLIC_TEST_SOURCE_IP:
+            return candidate
 
 
 def random_rfc5737_benign_ip() -> str:
@@ -191,20 +217,21 @@ def cleanup_denylist_ip(
 
 @register
 class AutomatedIpBlockingScenario(Scenario):
-    """Validate AAP automated IP blocking end to end using RFC 5737 IPs.
+    """Validate AAP automated IP blocking end to end.
 
-    Sends security scanner traffic from a dedicated TEST-NET-2 attacker IP,
-    then polls `/health` until Datadog AAP automatically blocks the attacker
-    with HTTP 403 while an independent TEST-NET-3 benign IP keeps receiving
-    HTTP 200. Dedicated test org only (run `assets/aap-blocking/create-rule.sh`
-    first; never run against org2).
+    Sends security scanner traffic from a dedicated attacker IP in
+    11.51.100.0/24 (unrouted DoD dark space; RFC 5737 ranges are safeguarded
+    by AAP), then polls `/health` until Datadog AAP automatically blocks the
+    attacker with HTTP 403 while an independent RFC 5737 TEST-NET-3 benign IP
+    (203.0.113.0/24) keeps receiving HTTP 200. Dedicated test org only (run
+    `assets/aap-blocking/create-rule.sh` first; never run against org2).
     """
 
     name = "automated_ip_blocking"
     display_name = "Automated IP Blocking (/health)"
 
     def __init__(self) -> None:
-        """Initialize per-run RFC 5737 IP addresses and HTTP client slots."""
+        """Initialize per-run attacker/benign IP addresses and HTTP client slots."""
         self.attacker_ip: str = ""
         self.benign_ip: str = ""
         self.attacker_client: httpx.Client | None = None
@@ -216,7 +243,7 @@ class AutomatedIpBlockingScenario(Scenario):
         return self.attacker_ip or self.source_ip
 
     def before(self) -> None:
-        self.attacker_ip = random_rfc5737_attacker_ip()
+        self.attacker_ip = random_attacker_ip()
         self.benign_ip = random_rfc5737_benign_ip()
         self.attacker_client = get_client(
             headers={"X-Forwarded-For": self.attacker_ip},
@@ -319,8 +346,9 @@ class AutomatedIpBlockingScenario(Scenario):
     def verify_baseline_access(self) -> StepSummary:
         """Verify baseline access before triggering automated blocking.
 
-        Confirm `/health` returns HTTP 200 for both the RFC 5737 attacker IP
-        and the independent RFC 5737 benign IP before sending scanner traffic.
+        Confirm `/health` returns HTTP 200 for both the attacker IP
+        (11.51.100.0/24) and the independent RFC 5737 benign IP (203.0.113.0/24)
+        before sending scanner traffic.
         """
         attacker_client, benign_client = self._require_clients()
 
@@ -352,9 +380,9 @@ class AutomatedIpBlockingScenario(Scenario):
     def trigger_scanner_detection_rule(self) -> StepSummary:
         """Send security scanner traffic to trigger the AAP blocking rule.
 
-        Send requests with `User-Agent: dd-test-scanner-log` from the RFC 5737
-        attacker IP so the custom AAP rule emits a signal and adds the IP to
-        the denylist.
+        Send requests with `User-Agent: dd-test-scanner-log` from the
+        11.51.100.0/24 attacker IP so the custom AAP rule emits a signal and
+        adds the IP to the denylist.
         """
         if not self._baseline_ok:
             return StepSummary(

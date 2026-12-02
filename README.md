@@ -265,7 +265,7 @@ kubectl exec -it -n playground deploy/playground-app -- /scenarios/findings-gene
 
 #### 6. AAP Automated IP Blocking
 - **Location**: `scenarios/aap-automated-blocking/`
-- **Description**: Demonstrates Datadog App and API Protection (AAP) Automated Attacker Blocking end to end. Sends security scanner traffic from a dedicated RFC 5737 attacker IP (`198.51.100.0/24`), polls with clean requests until the attacker IP is automatically blocked (`HTTP 403`) while an independent RFC 5737 benign IP (`203.0.113.0/24`) continues receiving `HTTP 200`, prints Datadog verification links, and performs best-effort denylist cleanup.
+- **Description**: Demonstrates Datadog App and API Protection (AAP) Automated Attacker Blocking end to end. Sends security scanner traffic from a dedicated attacker IP in `11.51.100.0/24` (unrouted DoD dark space matching `random_public_ipv4()`; RFC 5737 ranges are safeguarded by AAP), polls with clean requests until the attacker IP is automatically blocked (`HTTP 403`) while an independent RFC 5737 benign IP (`203.0.113.0/24`) continues receiving `HTTP 200`, prints Datadog verification links, and performs best-effort denylist cleanup.
 - **Attack Vector**: Automated security scanner activity (`User-Agent: dd-test-scanner-log`)
 - **Impact**: Automated org-wide IP denylist entry with 15-minute expiry (`900`s, never permanent)
 - **Detection**: Custom AAP detection rule (`assets/aap-blocking/backend-rule.json`) triggering a `block_ip` action via Remote Configuration

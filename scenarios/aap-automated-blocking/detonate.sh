@@ -4,21 +4,30 @@
 #
 # Runs from the host against playground-app (via kubectl port-forward) to
 # demonstrate Datadog App and API Protection (AAP) Automated Attacker Blocking:
-#   Phase 1: Send security scanner traffic from a dedicated RFC 5737 attacker IP
+#   Phase 1: Send security scanner traffic from a dedicated attacker IP (11.51.100.0/24)
 #   Phase 2: Poll with clean requests until attacker IP receives HTTP 403 while
 #            an independent RFC 5737 benign IP continues receiving HTTP 200
 #
 # SAFETY:
 #   - Dedicated test org ONLY (NEVER run against org2 or production orgs)
-#   - Only RFC 5737 documentation IPs are accepted:
-#       Attacker: 198.51.100.1 - 198.51.100.254 (TEST-NET-2)
-#       Benign:   203.0.113.1  - 203.0.113.254  (TEST-NET-3)
+#   - Restricted IP ranges only:
+#       Attacker: 11.51.100.1  - 11.51.100.254  (unrouted DoD dark space; RFC 5737 is safeguarded by AAP)
+#       Benign:   203.0.113.1  - 203.0.113.254  (RFC 5737 TEST-NET-3)
 #
 # Prerequisites:
 #   - ./assets/aap-blocking/create-rule.sh (creates 15-min block_ip rule)
 #   - kubectl port-forward -n playground deployments/playground-app 5000:5000
 
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SHARED_LIB="${SCRIPT_DIR}/../../assets/aap-blocking/lib.sh"
+if [ -f "$SHARED_LIB" ]; then
+    # shellcheck source=../../assets/aap-blocking/lib.sh
+    source "$SHARED_LIB"
+fi
+AAP_ATTACKER_IP_PREFIX="${AAP_ATTACKER_IP_PREFIX:-11.51.100}"
+AAP_BENIGN_IP_PREFIX="${AAP_BENIGN_IP_PREFIX:-203.0.113}"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -49,18 +58,22 @@ random_octet() {
     echo $(( (RANDOM % 254) + 1 ))
 }
 
-validate_rfc5737_attacker_ip() {
+validate_attacker_ip() {
     local ip="$1"
-    if [[ ! "$ip" =~ ^198\.51\.100\.([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$ ]]; then
-        printf '%b\n' "${RED}Error: Attacker IP '${ip}' is outside allowed RFC 5737 TEST-NET-2 range (198.51.100.1-254).${NC}" >&2
+    local escaped_prefix="${AAP_ATTACKER_IP_PREFIX//./\.}"
+    local attacker_re="^${escaped_prefix}\.([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$"
+    if [[ ! "$ip" =~ $attacker_re ]]; then
+        printf '%b\n' "${RED}Error: Attacker IP '${ip}' is outside allowed attacker range (${AAP_ATTACKER_IP_PREFIX}.1-254; RFC 5737 ranges are safeguarded by AAP).${NC}" >&2
         exit 1
     fi
 }
 
 validate_rfc5737_benign_ip() {
     local ip="$1"
-    if [[ ! "$ip" =~ ^203\.0\.113\.([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$ ]]; then
-        printf '%b\n' "${RED}Error: Benign IP '${ip}' is outside allowed RFC 5737 TEST-NET-3 range (203.0.113.1-254).${NC}" >&2
+    local escaped_prefix="${AAP_BENIGN_IP_PREFIX//./\.}"
+    local benign_re="^${escaped_prefix}\.([1-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$"
+    if [[ ! "$ip" =~ $benign_re ]]; then
+        printf '%b\n' "${RED}Error: Benign IP '${ip}' is outside allowed RFC 5737 TEST-NET-3 range (${AAP_BENIGN_IP_PREFIX}.1-254).${NC}" >&2
         exit 1
     fi
 }
@@ -93,14 +106,15 @@ show_help() {
     cat <<EOF
 Usage: $0 [OPTIONS]
 
-Trigger AAP automated IP blocking against playground-app using RFC 5737
-documentation IPs and poll until the attacker IP receives HTTP 403 while a
-benign IP continues receiving HTTP 200.
+Trigger AAP automated IP blocking against playground-app using an unrouted
+attacker IP (${AAP_ATTACKER_IP_PREFIX}.0/24; RFC 5737 is safeguarded by AAP)
+and poll until the attacker IP receives HTTP 403 while an RFC 5737 benign IP
+(${AAP_BENIGN_IP_PREFIX}.0/24) continues receiving HTTP 200.
 
 OPTIONS:
   -t, --target URL        Target base URL (default: http://localhost:5000)
-  --attacker-ip IP        Attacker IP in 198.51.100.1-254 (default: random)
-  --benign-ip IP          Benign IP in 203.0.113.1-254 (default: random)
+  --attacker-ip IP        Attacker IP in ${AAP_ATTACKER_IP_PREFIX}.1-254 (default: random)
+  --benign-ip IP          Benign IP in ${AAP_BENIGN_IP_PREFIX}.1-254 (default: random)
   --attempts N            Phase 1 scanner requests (default: 20)
   --interval SECONDS      Phase 2 poll interval in seconds (default: 10)
   --timeout SECONDS       Phase 2 max wait time in seconds (default: 600)
@@ -118,7 +132,7 @@ ENVIRONMENT VARIABLES:
 EXAMPLES:
   $0
   $0 --target http://localhost:5000 --attempts 20 --timeout 600
-  $0 --attacker-ip 198.51.100.42 --benign-ip 203.0.113.42 --no-cleanup
+  $0 --attacker-ip ${AAP_ATTACKER_IP_PREFIX}.42 --benign-ip ${AAP_BENIGN_IP_PREFIX}.42 --no-cleanup
 EOF
 }
 
@@ -174,13 +188,13 @@ validate_positive_int "--interval" "$INTERVAL"
 validate_positive_int "--timeout" "$TIMEOUT"
 
 if [ -z "$ATTACKER_IP" ]; then
-    ATTACKER_IP="198.51.100.$(random_octet)"
+    ATTACKER_IP="${AAP_ATTACKER_IP_PREFIX}.$(random_octet)"
 fi
 if [ -z "$BENIGN_IP" ]; then
-    BENIGN_IP="203.0.113.$(random_octet)"
+    BENIGN_IP="${AAP_BENIGN_IP_PREFIX}.$(random_octet)"
 fi
 
-validate_rfc5737_attacker_ip "$ATTACKER_IP"
+validate_attacker_ip "$ATTACKER_IP"
 validate_rfc5737_benign_ip "$BENIGN_IP"
 
 DD_APP_HOST="$(resolve_dd_app_host "$DD_SITE")"
@@ -195,7 +209,7 @@ printf '%b\n' "${YELLOW}AAP automated blocking writes to the org-wide denylist (
 printf '%b\n' "${YELLOW}============================================================================${NC}"
 echo ""
 printf '%b\n' "${CYAN}Target:       ${TARGET}${NC}"
-printf '%b\n' "${CYAN}Attacker IP:  ${ATTACKER_IP} (RFC 5737 TEST-NET-2)${NC}"
+printf '%b\n' "${CYAN}Attacker IP:  ${ATTACKER_IP} (unrouted DoD ${AAP_ATTACKER_IP_PREFIX}.0/24)${NC}"
 printf '%b\n' "${CYAN}Benign IP:    ${BENIGN_IP} (RFC 5737 TEST-NET-3)${NC}"
 printf '%b\n' "${CYAN}Phase 1:      ${ATTEMPTS} scanner requests (1s pause)${NC}"
 printf '%b\n' "${CYAN}Phase 2:      Poll every ${INTERVAL}s up to ${TIMEOUT}s${NC}"
@@ -283,7 +297,7 @@ if [ "$preflight_attacker" = "000" ]; then
 fi
 if [ "$preflight_attacker" = "403" ]; then
     printf '%b\n' "${RED}✗ Pre-flight failed: attacker IP ${ATTACKER_IP} is already blocked (HTTP 403) before Phase 1.${NC}" >&2
-    echo "Pick a different --attacker-ip in 198.51.100.1-254 or unblock it first:" >&2
+    echo "Pick a different --attacker-ip in ${AAP_ATTACKER_IP_PREFIX}.1-254 or unblock it first:" >&2
     echo "  ${UNBLOCK_URL}" >&2
     exit 1
 fi

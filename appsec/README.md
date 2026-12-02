@@ -63,7 +63,7 @@ Then:
 
 ## Protection → Automated IP Blocking Scenario
 
-The **Protection → Automated IP Blocking (/health)** scenario verifies Datadog AAP Automated Attacker Blocking end to end using RFC 5737 documentation IPs (`198.51.100.0/24` attacker, `203.0.113.0/24` benign).
+The **Protection → Automated IP Blocking (/health)** scenario verifies Datadog AAP Automated Attacker Blocking end to end using an attacker IP in `11.51.100.0/24` (unrouted DoD dark space matching `random_public_ipv4()`, since AAP safeguards RFC 5737 ranges) and a benign IP in RFC 5737 TEST-NET-3 (`203.0.113.0/24`).
 
 > **⚠️ Dedicated test org only — NEVER run against `org2` or production orgs.** Automated IP blocking writes to the org-wide denylist (2,500-entry default capacity per type).
 

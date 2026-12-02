@@ -23,10 +23,13 @@ from traffic_generator.core.model import (
     raise_if_block_response,
 )
 from traffic_generator.core.scenarios.automated_blocking import (
+    ATTACKER_IP_NETWORK,
+    BENIGN_IP_NETWORK,
     SCANNER_USER_AGENT,
     AutomatedIpBlockingScenario,
     cleanup_denylist_ip,
-    random_rfc5737_attacker_ip,
+    is_allowed_attacker_ip,
+    random_attacker_ip,
     random_rfc5737_benign_ip,
 )
 from traffic_generator.web import app as web_app_module
@@ -42,7 +45,7 @@ CREATE_RULE_SCRIPT = REPO_ROOT / "assets" / "aap-blocking" / "create-rule.sh"
 DELETE_RULE_SCRIPT = REPO_ROOT / "assets" / "aap-blocking" / "delete-rule.sh"
 DETONATE_SCRIPT = REPO_ROOT / "scenarios" / "aap-automated-blocking" / "detonate.sh"
 
-ATTACKER_NET = ipaddress.IPv4Network("198.51.100.0/24")
+ATTACKER_NET = ipaddress.IPv4Network("11.51.100.0/24")
 BENIGN_NET = ipaddress.IPv4Network("203.0.113.0/24")
 
 BLOCK_HTML = (
@@ -94,25 +97,36 @@ def _make_mock_client(
     )
 
 
-def _assert_all_rfc5737(seen_xff: list[str]) -> None:
+def _assert_all_allowed_ips(seen_xff: list[str]) -> None:
     assert seen_xff, "Expected at least one outbound request"
     for xff in seen_xff:
         addr = ipaddress.IPv4Address(xff)
         assert addr in ATTACKER_NET or addr in BENIGN_NET, (
-            f"Unexpected non-RFC-5737 X-Forwarded-For: {xff}"
+            f"Unexpected X-Forwarded-For outside allowed ranges: {xff}"
         )
         assert xff != PUBLIC_TEST_SOURCE_IP
 
 
 class TestAutomatedBlockingIpHelpers(unittest.TestCase):
-    def test_rfc5737_ranges_and_isolation(self) -> None:
+    def test_allowed_ip_ranges_and_isolation(self) -> None:
+        assert ATTACKER_IP_NETWORK == ATTACKER_NET
+        assert BENIGN_IP_NETWORK == BENIGN_NET
+        assert is_allowed_attacker_ip("11.51.100.1")
+        assert is_allowed_attacker_ip("11.51.100.254")
+        assert not is_allowed_attacker_ip("11.51.100.0")
+        assert not is_allowed_attacker_ip("11.51.100.255")
+        assert not is_allowed_attacker_ip("198.51.100.10")
+        assert not is_allowed_attacker_ip("203.0.113.10")
+        assert not is_allowed_attacker_ip("not-an-ip")
+
         for _ in range(50):
-            attacker = random_rfc5737_attacker_ip()
+            attacker = random_attacker_ip()
             benign = random_rfc5737_benign_ip()
             attacker_addr = ipaddress.IPv4Address(attacker)
             benign_addr = ipaddress.IPv4Address(benign)
 
             assert attacker_addr in ATTACKER_NET
+            assert is_allowed_attacker_ip(attacker)
             assert attacker_addr.packed[-1] not in (0, 255)
             assert benign_addr in BENIGN_NET
             assert benign_addr.packed[-1] not in (0, 255)
@@ -131,12 +145,12 @@ class TestAutomatedBlockingIpHelpers(unittest.TestCase):
         }
         for site, host in expected.items():
             assert datadog_app_host(site) == host
-            unblock = appsec_attacker_unblock_link("198.51.100.7", site=site)
+            unblock = appsec_attacker_unblock_link("11.51.100.7", site=site)
             assert unblock.startswith(f"https://{host}/security/appsec/")
 
             with patch.dict(os.environ, {"DD_SITE": site}):
                 scenario = AutomatedIpBlockingScenario()
-                scenario.attacker_ip = "198.51.100.7"
+                scenario.attacker_ip = "11.51.100.7"
                 link = scenario.datadog_link(service_name="appsec-dogfooding-api-demo")
                 assert link is not None
                 assert link.startswith(f"https://{host}/security/appsec/investigate/")
@@ -187,7 +201,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
     def tearDown(self) -> None:
         self._env_patch.stop()
 
-    def test_happy_path_blocks_attacker_allows_benign_and_only_uses_rfc5737(
+    def test_happy_path_blocks_attacker_allows_benign_and_only_uses_allowed_ips(
         self,
     ) -> None:
         scanner_hits = 0
@@ -204,7 +218,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
                 scanner_hits += 1
                 return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
 
-            if xff.startswith("198.51.100.") and scanner_hits >= 3:
+            if xff.startswith("11.51.100.") and scanner_hits >= 3:
                 attacker_polls += 1
                 if attacker_polls >= 2:
                     return httpx.Response(
@@ -234,7 +248,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
             scenario = AutomatedIpBlockingScenario()
             result = scenario.execute()
 
-        _assert_all_rfc5737(seen_xff)
+        _assert_all_allowed_ips(seen_xff)
         assert result.succeeded
         assert scanner_hits == 3
         assert attacker_polls == 2
@@ -262,7 +276,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
                 scanner_done = True
                 return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
 
-            if scanner_done and xff.startswith("198.51.100."):
+            if scanner_done and xff.startswith("11.51.100."):
                 return httpx.Response(
                     HTTPStatus.FORBIDDEN,
                     headers={"content-type": "text/plain"},
@@ -289,7 +303,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
         ):
             result = AutomatedIpBlockingScenario().execute()
 
-        _assert_all_rfc5737(seen_xff)
+        _assert_all_allowed_ips(seen_xff)
         assert not result.succeeded
         wait_step = result.step_results[2]
         assert wait_step.outcome == "failure"
@@ -319,7 +333,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
                 if ua == SCANNER_USER_AGENT:
                     scanner_done = True
                     return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
-                if scanner_done and xff.startswith("198.51.100."):
+                if scanner_done and xff.startswith("11.51.100."):
                     return httpx.Response(
                         HTTPStatus.FORBIDDEN,
                         headers={"content-type": ct},
@@ -378,7 +392,7 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
         ):
             result = AutomatedIpBlockingScenario().execute()
 
-        _assert_all_rfc5737(seen_xff)
+        _assert_all_allowed_ips(seen_xff)
         assert not result.succeeded
         assert result.step_results[0].outcome == "success"
         assert result.step_results[1].outcome == "success"
@@ -438,7 +452,7 @@ class TestDenylistCleanup(unittest.TestCase):
             return httpx.Response(HTTPStatus.OK)
 
         with patch.dict(os.environ, {"DD_API_KEY": "", "DD_APP_KEY": ""}):
-            ok, note = cleanup_denylist_ip("198.51.100.42", post=fake_post)
+            ok, note = cleanup_denylist_ip("11.51.100.42", post=fake_post)
 
         assert not ok
         assert not called
@@ -468,7 +482,7 @@ class TestDenylistCleanup(unittest.TestCase):
                 "DD_SITE": "datadoghq.eu",
             },
         ):
-            ok, note = cleanup_denylist_ip("198.51.100.42", post=fake_post)
+            ok, note = cleanup_denylist_ip("11.51.100.42", post=fake_post)
 
         assert ok
         assert "succeeded" in note
@@ -481,7 +495,7 @@ class TestDenylistCleanup(unittest.TestCase):
         assert isinstance(data, dict)
         assert data["type"] == "ip_with_expiration"
         assert data["meta"] == {"rule_data": "blocked_ips"}
-        assert data["attributes"]["value"] == "198.51.100.42"
+        assert data["attributes"]["value"] == "11.51.100.42"
         assert isinstance(data["attributes"]["expiration"], int)
 
     def test_handles_api_failure_without_raising(self) -> None:
@@ -493,7 +507,7 @@ class TestDenylistCleanup(unittest.TestCase):
             os.environ,
             {"DD_API_KEY": "test-api-key", "DD_APP_KEY": "test-app-key"},
         ):
-            ok, note = cleanup_denylist_ip("198.51.100.42", post=failing_post)
+            ok, note = cleanup_denylist_ip("11.51.100.42", post=failing_post)
 
         assert not ok
         assert "15-20 minutes" in note
@@ -514,7 +528,7 @@ class TestDenylistCleanup(unittest.TestCase):
                 "DD_SITE": "example.org",
             },
         ):
-            ok, note = cleanup_denylist_ip("198.51.100.42", post=fake_post)
+            ok, note = cleanup_denylist_ip("11.51.100.42", post=fake_post)
 
         assert not ok
         assert not called
@@ -532,7 +546,7 @@ class TestWebAsyncRunEndpoints(unittest.TestCase):
             if ua == SCANNER_USER_AGENT:
                 scanner_seen = True
                 return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
-            if scanner_seen and xff.startswith("198.51.100."):
+            if scanner_seen and xff.startswith("11.51.100."):
                 return httpx.Response(
                     HTTPStatus.FORBIDDEN,
                     headers={"content-type": "text/html"},
@@ -627,7 +641,7 @@ class TestWebAsyncRunEndpoints(unittest.TestCase):
             if ua == SCANNER_USER_AGENT:
                 scanner_seen = True
                 return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
-            if scanner_seen and xff.startswith("198.51.100."):
+            if scanner_seen and xff.startswith("11.51.100."):
                 entered_step3.set()
                 release_step3.wait(timeout=5.0)
                 return httpx.Response(
@@ -723,7 +737,7 @@ class TestBackendRuleSchema(unittest.TestCase):
         query = queries[0]
         assert "playground-app" in query["query"]
         assert "appsec-dogfooding-api-*" in query["query"]
-        assert "@http.client_ip:198.51.100.*" in query["query"]
+        assert "@http.client_ip:11.51.100.*" in query["query"]
         assert query["groupByFields"] == ["@http.client_ip"]
         assert "dataSource" not in query
 
@@ -884,11 +898,20 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
 
         bad_detonate_site = self._run_script(
             DETONATE_SCRIPT,
-            ["--attacker-ip", "198.51.100.10", "--benign-ip", "203.0.113.10"],
+            ["--attacker-ip", "11.51.100.10", "--benign-ip", "203.0.113.10"],
             {**base_env, "DD_SITE": "example.org"},
         )
         assert bad_detonate_site.returncode != 0
         assert "not a supported Datadog site" in bad_detonate_site.stderr
+
+        # RFC 5737 TEST-NET-2 is safeguarded by AAP and must be rejected as attacker IP
+        safeguarded_attacker = self._run_script(
+            DETONATE_SCRIPT,
+            ["--attacker-ip", "198.51.100.10", "--benign-ip", "203.0.113.10"],
+            base_env,
+        )
+        assert safeguarded_attacker.returncode != 0
+        assert "11.51.100.1-254" in safeguarded_attacker.stderr
 
     def test_rule_scripts_org_guard_fails_closed_for_create_and_delete(self) -> None:
         state: dict[str, Any] = {
@@ -1200,7 +1223,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                 "--target",
                 f"http://127.0.0.1:{unused_port}",
                 "--attacker-ip",
-                "198.51.100.10",
+                "11.51.100.10",
                 "--benign-ip",
                 "203.0.113.10",
                 "--attempts",
@@ -1230,7 +1253,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                 xff = self.headers.get("X-Forwarded-For", "")
                 if ua == SCANNER_USER_AGENT:
                     scanner_requests += 1
-                if xff == "198.51.100.10":
+                if xff == "11.51.100.10":
                     self.send_response(403)
                 else:
                     self.send_response(200)
@@ -1244,7 +1267,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                     "--target",
                     base_url,
                     "--attacker-ip",
-                    "198.51.100.10",
+                    "11.51.100.10",
                     "--benign-ip",
                     "203.0.113.10",
                     "--attempts",
@@ -1259,7 +1282,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             )
             assert res_preblocked.returncode != 0
             assert "already blocked (HTTP 403)" in res_preblocked.stderr
-            assert "ipAttacker=198.51.100.10" in res_preblocked.stderr
+            assert "ipAttacker=11.51.100.10" in res_preblocked.stderr
             assert scanner_requests == 0
         finally:
             server.shutdown()
@@ -1286,7 +1309,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                     self.send_response(200)
                     self.end_headers()
                     return
-                if scanner_seen and xff == "198.51.100.22":
+                if scanner_seen and xff == "11.51.100.22":
                     encoded = block_body.encode("utf-8")
                     self.send_response(403)
                     self.send_header("Content-Type", block_content_type)
@@ -1305,7 +1328,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                     "--target",
                     base_url,
                     "--attacker-ip",
-                    "198.51.100.22",
+                    "11.51.100.22",
                     "--benign-ip",
                     "203.0.113.22",
                     "--attempts",

@@ -2,6 +2,11 @@
 # Shared helpers for assets/aap-blocking/{create-rule.sh,delete-rule.sh}.
 
 RULE_TAG="purpose:aab-e2e-test"
+# Attacker IPs use 11.51.100.0/24 (unrouted DoD dark space matching
+# appsec random_public_ipv4()) because AAP safeguards RFC 5737 ranges.
+# Benign IPs stay in RFC 5737 TEST-NET-3 (203.0.113.0/24).
+AAP_ATTACKER_IP_PREFIX="11.51.100"
+AAP_BENIGN_IP_PREFIX="203.0.113"
 DD_AUTH_HEADERS=()
 
 is_supported_dd_site() {
@@ -66,9 +71,10 @@ require_common_env() {
 
 validate_rule_payload() {
     local rule_file="$1"
-    if ! jq -e '
+    local ip_scope="@http.client_ip:${AAP_ATTACKER_IP_PREFIX}.*"
+    if ! jq -e --arg ip_scope "$ip_scope" '
         (.queries | type == "array" and length > 0) and
-        ([.queries[] | (.query | type == "string" and contains("@http.client_ip:198.51.100.*"))] | all) and
+        ([.queries[] | (.query | type == "string" and contains($ip_scope))] | all) and
         (.cases | type == "array" and length > 0) and
         ([.cases[] |
           (.actions | type == "array" and length > 0) and
@@ -76,7 +82,7 @@ validate_rule_payload() {
           ([.actions[] | select(.type == "block_ip") | (.options.duration | type == "number" and . == 900)] | all)
         ] | all)
     ' "$rule_file" >/dev/null; then
-        echo "Error: ${rule_file} failed validation: every query must scope @http.client_ip:198.51.100.*, and every case must define block_ip actions with duration == 900." >&2
+        echo "Error: ${rule_file} failed validation: every query must scope ${ip_scope}, and every case must define block_ip actions with duration == 900." >&2
         exit 1
     fi
 }

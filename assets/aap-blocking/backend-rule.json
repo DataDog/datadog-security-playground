@@ -3,7 +3,7 @@
   "type": "application_security",
   "isEnabled": true,
   "hasExtendedTitle": true,
-  "message": "Automated IP blocking test rule for the Datadog Security Playground. Triggers a 15-minute IP block when security scanner attack attempts from RFC 5737 TEST-NET-2 (198.51.100.0/24) exceed the threshold for playground-app or appsec-dogfooding-api-*.",
+  "message": "Automated IP blocking test rule for the Datadog Security Playground. Triggers a 15-minute IP block when security scanner attack attempts from 11.51.100.0/24 (unrouted DoD dark space; RFC 5737 ranges are safeguarded by AAP) exceed the threshold for playground-app or appsec-dogfooding-api-*.",
   "tags": [
     "purpose:aab-e2e-test"
   ],
@@ -11,7 +11,7 @@
   "queries": [
     {
       "name": "a",
-      "query": "service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner @http.client_ip:198.51.100.*",
+      "query": "service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner @http.client_ip:11.51.100.*",
       "aggregation": "count",
       "groupByFields": [
         "@http.client_ip"

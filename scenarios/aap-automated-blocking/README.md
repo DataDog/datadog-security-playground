@@ -4,7 +4,7 @@
 
 This scenario validates Datadog App and API Protection (AAP) **Automated Attacker Blocking** end to end against `playground-app` running in Lima/Colima or Kubernetes:
 
-1. **Phase 1 (Trigger)**: Sends security scanner traffic (`User-Agent: dd-test-scanner-log`) from a dedicated RFC 5737 attacker IP (`198.51.100.0/24`) via `X-Forwarded-For`.
+1. **Phase 1 (Trigger)**: Sends security scanner traffic (`User-Agent: dd-test-scanner-log`) from a dedicated attacker IP in `11.51.100.0/24` (unrouted DoD dark space matching `random_public_ipv4()`; RFC 5737 ranges are safeguarded by AAP) via `X-Forwarded-For`.
 2. **Phase 2 (Verify)**: Polls with clean requests (no scanner UA) until the attacker IP receives `HTTP 403` while an independent RFC 5737 benign IP (`203.0.113.0/24`) continues receiving `HTTP 200`.
 3. **Links & Cleanup**: Prints Datadog verification links and performs best-effort denylist cleanup when `DD_API_KEY` and `DD_APP_KEY` are set.
 
@@ -12,7 +12,7 @@ This scenario validates Datadog App and API Protection (AAP) **Automated Attacke
 
 - **NEVER run this scenario against `org2` or production Datadog orgs.**
 - Automated IP blocking writes entries to the org-wide denylist (default capacity: **2,500 entries per type**).
-- The script strictly enforces RFC 5737 documentation IPs (`198.51.100.1-254` attacker, `203.0.113.1-254` benign), and the rule uses a short 15-minute (`900`s) duration.
+- The script strictly enforces `11.51.100.1-254` for the attacker IP (unrouted DoD dark space, since AAP safeguards RFC 5737 ranges) and RFC 5737 TEST-NET-3 (`203.0.113.1-254`) for the benign IP, and the rule uses a short 15-minute (`900`s) duration.
 
 ## Prerequisites
 
@@ -42,7 +42,7 @@ This scenario validates Datadog App and API Protection (AAP) **Automated Attacke
 | Flag | Description |
 |------|-------------|
 | `-t, --target URL` | Target URL (default: `http://localhost:5000`) |
-| `--attacker-ip IP` | Attacker IP in `198.51.100.1-254` (default: random) |
+| `--attacker-ip IP` | Attacker IP in `11.51.100.1-254` (default: random) |
 | `--benign-ip IP` | Benign IP in `203.0.113.1-254` (default: random) |
 | `--attempts N` | Phase 1 scanner requests (default: `20`) |
 | `--interval SECONDS` | Phase 2 poll interval (default: `10`) |
@@ -59,7 +59,7 @@ This scenario validates Datadog App and API Protection (AAP) **Automated Attacke
 
 | Symptom | Likely Cause & Fix |
 |---------|--------------------|
-| Traces show pod/node IP instead of `198.51.100.x` (or benign IP gets blocked too) | `DD_TRACE_CLIENT_IP_HEADER=x-forwarded-for` is missing or not applied on `playground-app`. Re-apply `deploy/app.yaml` and restart the pod. |
+| Traces show pod/node IP instead of `11.51.100.x` (or benign IP gets blocked too) | `DD_TRACE_CLIENT_IP_HEADER=x-forwarded-for` is missing or not applied on `playground-app`. Re-apply `deploy/app.yaml` and restart the pod. |
 | Security signal fires, but no denylist entry is created | Rule is missing a `block_ip` action, has a case/action mismatch, or the IP is in a passlist. Re-run `./assets/aap-blocking/create-rule.sh`. |
 | IP appears in the denylist, but requests still return `HTTP 200` | Remote Configuration is disabled for the org or the API key, or tracer telemetry shows `remote_config_enabled: False`. Enable Remote Config on both the org and API key and restart the agent/pod. |
 | Denylist updates rejected or capacity warning | Org-wide denylist reached the default 2,500-entry capacity per type. Remove stale entries from the denylist. |
