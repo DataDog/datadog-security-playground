@@ -11,7 +11,7 @@
 # SAFETY:
 #   - Dedicated test org ONLY (NEVER run against org2 or production orgs)
 #   - Restricted IP ranges only:
-#       Attacker: 11.51.100.1  - 11.51.100.254  (unrouted DoD dark space; RFC 5737 is safeguarded by AAP)
+#       Attacker: 11.51.100.1  - 11.51.100.254  (synthetic X-Forwarded-For test range inside 11.0.0.0/8; RFC 5737 is safeguarded by AAP)
 #       Benign:   203.0.113.1  - 203.0.113.254  (RFC 5737 TEST-NET-3)
 #
 # Prerequisites:
@@ -107,8 +107,8 @@ show_help() {
     cat <<EOF
 Usage: $0 [OPTIONS]
 
-Trigger AAP automated IP blocking against playground-app using an unrouted
-attacker IP (${AAP_ATTACKER_IP_PREFIX}.0/24; RFC 5737 is safeguarded by AAP)
+Trigger AAP automated IP blocking against playground-app using a synthetic
+X-Forwarded-For attacker IP (${AAP_ATTACKER_IP_PREFIX}.0/24 inside 11.0.0.0/8; RFC 5737 is safeguarded by AAP)
 and poll until the attacker IP receives HTTP 403 while an RFC 5737 benign IP
 (${AAP_BENIGN_IP_PREFIX}.0/24) continues receiving HTTP 200.
 
@@ -210,7 +210,7 @@ printf '%b\n' "${YELLOW}AAP automated blocking writes to the org-wide denylist (
 printf '%b\n' "${YELLOW}============================================================================${NC}"
 echo ""
 printf '%b\n' "${CYAN}Target:       ${TARGET}${NC}"
-printf '%b\n' "${CYAN}Attacker IP:  ${ATTACKER_IP} (unrouted DoD ${AAP_ATTACKER_IP_PREFIX}.0/24)${NC}"
+printf '%b\n' "${CYAN}Attacker IP:  ${ATTACKER_IP} (synthetic test range ${AAP_ATTACKER_IP_PREFIX}.0/24)${NC}"
 printf '%b\n' "${CYAN}Benign IP:    ${BENIGN_IP} (RFC 5737 TEST-NET-3)${NC}"
 printf '%b\n' "${CYAN}Phase 1:      ${ATTEMPTS} scanner requests (1s pause)${NC}"
 printf '%b\n' "${CYAN}Phase 2:      Poll every ${INTERVAL}s up to ${TIMEOUT}s${NC}"

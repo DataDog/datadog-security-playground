@@ -2,8 +2,9 @@
 # Shared helpers for assets/aap-blocking/{create-rule.sh,delete-rule.sh}.
 
 RULE_TAG="purpose:aab-e2e-test"
-# Attacker IPs use 11.51.100.0/24 (unrouted DoD dark space matching
-# appsec random_public_ipv4()) because AAP safeguards RFC 5737 ranges.
+# Attacker IPs use 11.51.100.0/24 for synthetic X-Forwarded-For test traffic
+# in a dedicated test org (inside 11.0.0.0/8 to match random_public_ipv4()
+# in appsec/, because AAP safeguards RFC 5737 documentation ranges).
 # Benign IPs stay in RFC 5737 TEST-NET-3 (203.0.113.0/24).
 readonly AAP_ATTACKER_IP_PREFIX="11.51.100"
 readonly AAP_BENIGN_IP_PREFIX="203.0.113"

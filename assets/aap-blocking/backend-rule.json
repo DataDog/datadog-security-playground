@@ -3,7 +3,7 @@
   "type": "application_security",
   "isEnabled": true,
   "hasExtendedTitle": true,
-  "message": "Automated IP blocking test rule for the Datadog Security Playground. Triggers a 15-minute IP block when security scanner attack attempts from 11.51.100.0/24 (unrouted DoD dark space; RFC 5737 ranges are safeguarded by AAP) exceed the threshold for playground-app or appsec-dogfooding-api-*.",
+  "message": "Automated IP blocking test rule for the Datadog Security Playground. Triggers a 15-minute IP block when synthetic X-Forwarded-For security scanner test traffic from 11.51.100.0/24 (chosen inside 11.0.0.0/8 to match appsec random_public_ipv4(), because AAP safeguards RFC 5737 ranges) exceeds the threshold for playground-app or appsec-dogfooding-api-* in a dedicated test org.",
   "tags": [
     "purpose:aab-e2e-test"
   ],

@@ -4,7 +4,7 @@
 
 This scenario validates Datadog App and API Protection (AAP) **Automated Attacker Blocking** end to end against `playground-app` running in Lima/Colima or Kubernetes:
 
-1. **Phase 1 (Trigger)**: Sends security scanner traffic (`User-Agent: dd-test-scanner-log`) from a dedicated attacker IP in `11.51.100.0/24` (unrouted DoD dark space matching `random_public_ipv4()`; RFC 5737 ranges are safeguarded by AAP) via `X-Forwarded-For`.
+1. **Phase 1 (Trigger)**: Sends security scanner traffic (`User-Agent: dd-test-scanner-log`) with a synthetic `X-Forwarded-For` attacker IP in `11.51.100.0/24` (chosen inside `11.0.0.0/8` to match `random_public_ipv4()` in `appsec/`, because AAP safeguards RFC 5737 documentation ranges and refuses to block them).
 2. **Phase 2 (Verify)**: Polls with clean requests (no scanner UA) until the attacker IP receives `HTTP 403` while an independent RFC 5737 benign IP (`203.0.113.0/24`) continues receiving `HTTP 200`.
 3. **Links & Cleanup**: Prints Datadog verification links and performs best-effort denylist cleanup when `DD_API_KEY` and `DD_APP_KEY` are set.
 
@@ -12,7 +12,7 @@ This scenario validates Datadog App and API Protection (AAP) **Automated Attacke
 
 - **NEVER run this scenario against `org2` or production Datadog orgs.**
 - Automated IP blocking writes entries to the org-wide denylist (default capacity: **2,500 entries per type**).
-- The script strictly enforces `11.51.100.1-254` for the attacker IP (unrouted DoD dark space, since AAP safeguards RFC 5737 ranges) and RFC 5737 TEST-NET-3 (`203.0.113.1-254`) for the benign IP, and the rule uses a short 15-minute (`900`s) duration.
+- The script strictly enforces `11.51.100.1-254` for synthetic `X-Forwarded-For` attacker test traffic in a dedicated test org (chosen inside `11.0.0.0/8` to match `random_public_ipv4()` in `appsec/`, since AAP safeguards RFC 5737 ranges) and RFC 5737 TEST-NET-3 (`203.0.113.1-254`) for the benign IP, and the rule uses a short 15-minute (`900`s) duration.
 
 ## Prerequisites
 

@@ -6,7 +6,7 @@ This directory contains the custom Datadog App and API Protection (AAP) detectio
 
 - **Use a dedicated test/sandbox Datadog org only — NEVER run against `org2` or production orgs.**
 - Automated IP blocking writes entries to your organization's **org-wide denylist** (default capacity: **2,500 entries per type**).
-- The rule uses a short **15-minute** (`900` seconds) block duration (never `0` / permanent). Attacker IPs use `11.51.100.0/24` (unrouted DoD dark space matching `random_public_ipv4()` in `appsec/`, because AAP safeguards all RFC 5737 ranges and refuses to block them); benign IPs stay in RFC 5737 TEST-NET-3 (`203.0.113.0/24`).
+- The rule uses a short **15-minute** (`900` seconds) block duration (never `0` / permanent). Attacker IPs use `11.51.100.0/24` as synthetic `X-Forwarded-For` test traffic in a dedicated test org (chosen inside `11.0.0.0/8` to match `random_public_ipv4()` in `appsec/`, because AAP safeguards all RFC 5737 documentation ranges and refuses to block them); benign IPs stay in RFC 5737 TEST-NET-3 (`203.0.113.0/24`).
 
 ## Prerequisites
 
@@ -31,7 +31,7 @@ Additional org requirements for automated blocking to take effect:
 
 - **Name**: `[AAB test] Playground automated IP blocking`
 - **Tag**: `purpose:aab-e2e-test`
-- **Query**: `service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner @http.client_ip:11.51.100.*` (scoped to `11.51.100.0/24` inside `11.0.0.0/8`, which is IANA-assigned to DoD and unrouted on the public internet, matching `random_public_ipv4()` in `appsec/`, and chosen because AAP safeguards RFC 5737 documentation ranges)
+- **Query**: `service:(playground-app OR appsec-dogfooding-api-*) @appsec.category:attack_attempt @appsec.type:security_scanner @http.client_ip:11.51.100.*` (scoped to `11.51.100.0/24` synthetic `X-Forwarded-For` test traffic in a dedicated test org — chosen inside `11.0.0.0/8` to match `random_public_ipv4()` in `appsec/`, because AAP safeguards RFC 5737 documentation ranges and refuses to block them)
 - **Grouping**: `@http.client_ip`
 - **Trigger**: `a > 5` within a 60-second evaluation window
 - **Action**: `block_ip` with `duration: 900` (15 minutes; Datadog rounds expiration up to the next 5-minute boundary, so effective expiry is 15–20 minutes)

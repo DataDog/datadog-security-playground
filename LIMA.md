@@ -178,7 +178,7 @@ docker --context colima save datadog/datadog-security-playground:latest | docker
 
 The Lima/Colima deployment comes pre-configured for AAP Automated Attacker Blocking (`DD_REMOTE_CONFIGURATION_REFRESH_INTERVAL: "5s"` on the agent and `DD_TRACE_CLIENT_IP_HEADER: "x-forwarded-for"` + `DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS: "5"` on `playground-app`).
 
-> **⚠️ Dedicated test org only — NEVER run against `org2` or production orgs.** Automated IP blocking writes to the org-wide denylist (default capacity: 2,500 entries per type). Attacker IPs are restricted to `11.51.100.0/24` (unrouted DoD dark space matching `random_public_ipv4()`, because AAP safeguards RFC 5737 ranges) and benign IPs to RFC 5737 TEST-NET-3 (`203.0.113.0/24`), with a 15-minute block duration.
+> **⚠️ Dedicated test org only — NEVER run against `org2` or production orgs.** Automated IP blocking writes to the org-wide denylist (default capacity: 2,500 entries per type). Synthetic `X-Forwarded-For` attacker test traffic is restricted to `11.51.100.0/24` (chosen inside `11.0.0.0/8` to match `random_public_ipv4()` in `appsec/`, because AAP safeguards RFC 5737 documentation ranges and refuses to block them) and benign IPs to RFC 5737 TEST-NET-3 (`203.0.113.0/24`), with a 15-minute block duration.
 
 ### Prerequisites
 

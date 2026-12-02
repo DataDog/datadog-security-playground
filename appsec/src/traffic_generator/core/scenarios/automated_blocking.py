@@ -46,9 +46,10 @@ SUPPORTED_DATADOG_SITES = frozenset(
     }
 )
 
-# Attacker IPs use 11.51.100.0/24 (unrouted DoD dark space inside 11.0.0.0/8,
-# matching random_public_ipv4() in model.py) because AAP safeguards all RFC 5737
-# ranges and refuses to add them to the denylist.
+# Attacker IPs use 11.51.100.0/24 for synthetic X-Forwarded-For test traffic
+# in a dedicated test org (chosen inside 11.0.0.0/8 to match
+# random_public_ipv4() in model.py, because AAP safeguards all RFC 5737
+# documentation ranges and refuses to add them to the denylist).
 ATTACKER_IP_NETWORK = ipaddress.IPv4Network("11.51.100.0/24")
 ATTACKER_IP_PREFIX = "11.51.100."
 # Benign IPs remain in RFC 5737 TEST-NET-3 (never blocked).
@@ -108,8 +109,10 @@ def is_allowed_attacker_ip(ip: str) -> bool:
 def random_attacker_ip() -> str:
     """Return a random host IPv4 address in 11.51.100.1-254.
 
-    Uses unrouted DoD dark space (11.51.100.0/24) because AAP safeguards
-    RFC 5737 ranges and refuses to block them. Never returns
+    Uses 11.51.100.0/24 as synthetic X-Forwarded-For test traffic in a
+    dedicated test org (inside 11.0.0.0/8 to match random_public_ipv4(),
+    because AAP safeguards RFC 5737 ranges and refuses to block them).
+    Never returns
     PUBLIC_TEST_SOURCE_IP.
     """
     rng = random.SystemRandom()
@@ -219,9 +222,10 @@ def cleanup_denylist_ip(
 class AutomatedIpBlockingScenario(Scenario):
     """Validate AAP automated IP blocking end to end.
 
-    Sends security scanner traffic from a dedicated attacker IP in
-    11.51.100.0/24 (unrouted DoD dark space; RFC 5737 ranges are safeguarded
-    by AAP), then polls `/health` until Datadog AAP automatically blocks the
+    Sends security scanner traffic with a synthetic X-Forwarded-For attacker
+    IP in 11.51.100.0/24 (chosen inside 11.0.0.0/8 to match
+    random_public_ipv4(), because AAP safeguards RFC 5737 documentation
+    ranges), then polls `/health` until Datadog AAP automatically blocks the
     attacker with HTTP 403 while an independent RFC 5737 TEST-NET-3 benign IP
     (203.0.113.0/24) keeps receiving HTTP 200. Dedicated test org only (run
     `assets/aap-blocking/create-rule.sh` first; never run against org2).
