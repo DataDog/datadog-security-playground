@@ -243,8 +243,8 @@ http_probe_block() {
             body_lower="$(tr '[:upper:]' '[:lower:]' < "$body_file")"
             if [[ "$body_lower" == *"you've been blocked"* ]] || \
                [[ "$body_lower" == *"you&#39;ve been blocked"* ]] || \
-               [[ "$body_lower" == *"your request has been blocked"* ]] || \
-               [[ "$body_lower" == *"sorry, you cannot access this page"* ]] || \
+               [[ "$body_lower" == *"you&#x27;ve been blocked"* ]] || \
+               [[ "$body_lower" == *"you&apos;ve been blocked"* ]] || \
                [[ "$body_lower" == *"security provided by datadog"* ]]; then
                 is_block="true"
             fi

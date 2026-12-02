@@ -23,7 +23,7 @@ REQUIRED ENVIRONMENT VARIABLES:
   DD_APP_KEY               Datadog Application key with security_monitoring_rules_read
                            and security_monitoring_rules_write scopes
   DD_SITE                  Datadog site (e.g. datadoghq.com, datadoghq.eu)
-  DD_TEST_ORG_ID           Expected test org ID/public_id (verified via GET /api/v2/org current_org;
+  DD_TEST_ORG_ID           Expected test org ID/public_id (verified via GET /api/v2/current_user;
                            can also be passed via --test-org-id)
 EOF
 }

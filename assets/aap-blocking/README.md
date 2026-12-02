@@ -45,7 +45,7 @@ Additional org requirements for automated blocking to take effect:
 ./assets/aap-blocking/create-rule.sh
 ```
 
-Before mutating anything, both `create-rule.sh` and `delete-rule.sh` query `GET /api/v2/org` and fail closed unless `relationships.current_org` matches `DD_TEST_ORG_ID` (or `--test-org-id <public_id>`) and is not a shared/production org such as `org2`. `create-rule.sh` also validates `backend-rule.json` (RFC 5737 IP scope and exact `900`s block duration). If a rule with the same name or tag `purpose:aab-e2e-test` already exists, `create-rule.sh` updates it in place via `PUT /api/v2/security_monitoring/rules/<id>`. To leave an existing rule untouched:
+Before mutating anything, both `create-rule.sh` and `delete-rule.sh` query `GET /api/v2/current_user` and fail closed unless the authenticated `relationships.org` entry matches `DD_TEST_ORG_ID` (or `--test-org-id <public_id>`) and is not a shared/production org such as `org2`. `create-rule.sh` also validates `backend-rule.json` (RFC 5737 IP scope and exact `900`s block duration). If a rule with the same name or tag `purpose:aab-e2e-test` already exists, `create-rule.sh` updates it in place via `PUT /api/v2/security_monitoring/rules/<id>`. To leave an existing rule untouched:
 
 ```bash
 ./assets/aap-blocking/create-rule.sh --skip-if-exists

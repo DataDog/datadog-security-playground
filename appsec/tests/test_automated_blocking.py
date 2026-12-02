@@ -672,19 +672,16 @@ class _RuleStubHandler(BaseHTTPRequestHandler):
             {k.lower(): v for k, v in self.headers.items()}
         )
 
-    def _org_v2_payload(self) -> dict[str, Any]:
-        if "org_payload" in self.state:
-            return self.state["org_payload"]
+    def _current_user_payload(self) -> dict[str, Any]:
+        if "current_user_payload" in self.state:
+            return self.state["current_user_payload"]
         org_id = self.state.get("current_org_id", "pub-123")
         org_name = self.state.get("org_name", "aab-sandbox-test")
         return {
             "data": {
-                "id": org_id,
-                "type": "orgs",
-                "attributes": {"name": org_name, "public_id": org_id},
-                "relationships": {
-                    "current_org": {"data": {"id": org_id, "type": "orgs"}}
-                },
+                "id": "user-uuid-1",
+                "type": "users",
+                "relationships": {"org": {"data": {"id": org_id, "type": "orgs"}}},
             },
             "included": [
                 {
@@ -699,11 +696,11 @@ class _RuleStubHandler(BaseHTTPRequestHandler):
         self._record_headers()
         parsed = urlparse(self.path)
         self.state["requests"].append(("GET", parsed.path, parsed.query))
-        if parsed.path == "/api/v2/org":
+        if parsed.path == "/api/v2/current_user":
             if self.state["org_status"] != 200:
                 self._send_json(self.state["org_status"], {"errors": ["forbidden"]})
                 return
-            self._send_json(200, self._org_v2_payload())
+            self._send_json(200, self._current_user_payload())
             return
         if parsed.path == "/api/v2/security_monitoring/rules":
             qs = parse_qs(parsed.query)
@@ -903,7 +900,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             res_create = self._run_script(CREATE_RULE_SCRIPT, [], env)
             assert res_create.returncode == 0, res_create.stderr
             assert (
-                "Target Datadog org verified: aab-sandbox-test (current_org: pub-123"
+                "Target Datadog org verified: aab-sandbox-test (org: pub-123"
                 in res_create.stdout
             )
             assert any(m == "POST" for m, _, _ in state["requests"])
@@ -950,22 +947,26 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def test_rule_scripts_check_current_org_not_top_level_org(self) -> None:
+    def test_rule_scripts_check_authenticated_org_from_current_user(self) -> None:
         state: dict[str, Any] = {
             "org_status": 200,
-            "org_payload": {
+            "current_user_payload": {
                 "data": {
-                    "id": "parent-org-id",
-                    "type": "orgs",
-                    "attributes": {
-                        "name": "parent-org",
-                        "public_id": "parent-pub-id",
-                    },
+                    "id": "user-uuid-1",
+                    "type": "users",
                     "relationships": {
-                        "current_org": {"data": {"id": "child-org-id", "type": "orgs"}}
+                        "org": {"data": {"id": "child-org-id", "type": "orgs"}}
                     },
                 },
                 "included": [
+                    {
+                        "id": "other-org-id",
+                        "type": "orgs",
+                        "attributes": {
+                            "name": "other-org",
+                            "public_id": "other-pub-id",
+                        },
+                    },
                     {
                         "id": "child-org-id",
                         "type": "orgs",
@@ -973,7 +974,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                             "name": "aab-child-sandbox",
                             "public_id": "child-pub-id",
                         },
-                    }
+                    },
                 ],
             },
             "rules": [],
@@ -981,7 +982,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             "put_payloads": [],
         }
         handler_cls = type(
-            "_CurrentOrgStubHandler", (_RuleStubHandler,), {"state": state}
+            "_CurrentUserOrgStubHandler", (_RuleStubHandler,), {"state": state}
         )
         server, base_url = self._start_stub_server(handler_cls)
         base_env = {
@@ -992,19 +993,19 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             "DD_API_BASE_URL": base_url,
         }
         try:
-            # Passing top-level data.id or data.attributes.public_id MUST fail closed
-            for wrong_id in ("parent-org-id", "parent-pub-id"):
+            # Passing another included org's ID/public_id MUST fail closed
+            for wrong_id in ("other-org-id", "other-pub-id", "user-uuid-1"):
                 state["requests"].clear()
-                res_parent = self._run_script(
+                res_other = self._run_script(
                     CREATE_RULE_SCRIPT,
                     [],
                     {**base_env, "DD_TEST_ORG_ID": wrong_id},
                 )
-                assert res_parent.returncode != 0
-                assert "does not match expected DD_TEST_ORG_ID" in res_parent.stderr
+                assert res_other.returncode != 0
+                assert "does not match expected DD_TEST_ORG_ID" in res_other.stderr
                 assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
 
-            # Passing current_org public_id succeeds
+            # Passing the authenticated org's public_id succeeds
             state["requests"].clear()
             res_child = self._run_script(
                 CREATE_RULE_SCRIPT,
@@ -1015,16 +1016,19 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             assert "aab-child-sandbox" in res_child.stdout
             assert any(m == "POST" for m, _, _ in state["requests"])
 
-            # Missing relationships.current_org MUST fail closed
-            state["org_payload"] = {
-                "data": {
-                    "id": "child-org-id",
-                    "type": "orgs",
-                    "attributes": {
-                        "name": "aab-child-sandbox",
-                        "public_id": "child-pub-id",
-                    },
-                }
+            # Missing relationships.org MUST fail closed
+            state["current_user_payload"] = {
+                "data": {"id": "user-uuid-1", "type": "users"},
+                "included": [
+                    {
+                        "id": "child-org-id",
+                        "type": "orgs",
+                        "attributes": {
+                            "name": "aab-child-sandbox",
+                            "public_id": "child-pub-id",
+                        },
+                    }
+                ],
             }
             res_missing_rel = self._run_script(
                 CREATE_RULE_SCRIPT,
@@ -1032,7 +1036,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
                 {**base_env, "DD_TEST_ORG_ID": "child-pub-id"},
             )
             assert res_missing_rel.returncode != 0
-            assert "current_org" in res_missing_rel.stderr
+            assert "current_user" in res_missing_rel.stderr
         finally:
             server.shutdown()
             server.server_close()
@@ -1184,16 +1188,20 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
         assert "Automated IP blocking verified!" not in plain_res.stdout
         assert "without Datadog AppSec block markers" in plain_res.stderr
 
-        proxy_res = self._run_detonate_phase2(
-            block_content_type="text/html; charset=utf-8",
-            block_body=(
-                "<html><body><h1>403 Forbidden</h1>"
-                "<p>Contact the DatadogHQ proxy administrator</p></body></html>"
-            ),
-        )
-        assert proxy_res.returncode != 0
-        assert "Automated IP blocking verified!" not in proxy_res.stdout
-        assert "without Datadog AppSec block markers" in proxy_res.stderr
+        for non_appsec_body in (
+            "<html><body><h1>403 Forbidden</h1>"
+            "<p>Contact the DatadogHQ proxy administrator</p></body></html>",
+            "<html><body><h1>403 Forbidden</h1>"
+            "<p>Your request has been blocked by the proxy access policy</p>"
+            "</body></html>",
+        ):
+            proxy_res = self._run_detonate_phase2(
+                block_content_type="text/html; charset=utf-8",
+                block_body=non_appsec_body,
+            )
+            assert proxy_res.returncode != 0
+            assert "Automated IP blocking verified!" not in proxy_res.stdout
+            assert "without Datadog AppSec block markers" in proxy_res.stderr
 
         appsec_res = self._run_detonate_phase2(
             block_content_type="text/html; charset=utf-8",

@@ -90,10 +90,10 @@ verify_test_org() {
         return 1
     fi
 
-    local org_url="${DD_API_BASE_URL}/api/v2/org"
+    local user_url="${DD_API_BASE_URL}/api/v2/current_user"
     local response http_status body parsed
 
-    response="$(curl -sS -G "$org_url" \
+    response="$(curl -sS -G "$user_url" \
         ${DD_AUTH_HEADERS[@]+"${DD_AUTH_HEADERS[@]}"} \
         -w "\nHTTP_STATUS:%{http_code}" || printf '\nHTTP_STATUS:000')"
 
@@ -101,57 +101,58 @@ verify_test_org() {
     body="$(printf '%s\n' "$response" | sed '/^HTTP_STATUS:/d')"
 
     if ! [[ "$http_status" =~ ^[0-9]{3}$ ]] || [ "$http_status" -lt 200 ] || [ "$http_status" -ge 300 ]; then
-        echo "Error: Could not verify target Datadog org via GET /api/v2/org (HTTP ${http_status:-000})." >&2
-        echo "Failing closed: refusing to mutate rules without verifying current_org matches DD_TEST_ORG_ID." >&2
+        echo "Error: Could not verify target Datadog org via GET /api/v2/current_user (HTTP ${http_status:-000})." >&2
+        echo "Failing closed: refusing to mutate rules without verifying authenticated org matches DD_TEST_ORG_ID." >&2
         return 1
     fi
 
     parsed="$(printf '%s' "$body" | jq -r '
-        (.data.relationships.current_org.data.id // "") as $cid |
-        if $cid == "" then
+        (.data.relationships.org.data.id // "") as $oid |
+        if $oid == "" then
             empty
         else
-            (
-                ([(.included // [])[] | select(.id == $cid)] | first)
-                // (if (.data.id // "") == $cid then .data else null end)
-            ) as $org |
-            [
-                $cid,
-                ($org.attributes.public_id // ""),
-                ($org.attributes.name // "")
-            ] | @tsv
+            ([(.included // [])[] | select(.type == "orgs" and .id == $oid)] | first) as $org |
+            if $org == null then
+                empty
+            else
+                [
+                    $oid,
+                    ($org.attributes.public_id // ""),
+                    ($org.attributes.name // "")
+                ] | @tsv
+            end
         end
     ' 2>/dev/null || true)"
 
     if [ -z "$parsed" ]; then
-        echo "Error: GET /api/v2/org did not return data.relationships.current_org.data.id; failing closed." >&2
+        echo "Error: GET /api/v2/current_user did not return an authenticated org relationship and matching included org; failing closed." >&2
         return 1
     fi
 
-    local current_id attr_public_id org_name effective_id lower_name
-    IFS=$'\t' read -r current_id attr_public_id org_name <<EOF
+    local org_id attr_public_id org_name effective_id lower_name
+    IFS=$'\t' read -r org_id attr_public_id org_name <<EOF
 $parsed
 EOF
 
-    effective_id="${attr_public_id:-$current_id}"
+    effective_id="${attr_public_id:-$org_id}"
 
     lower_name="$(printf '%s' "$org_name" | tr '[:upper:]' '[:lower:]')"
     if [[ "$lower_name" =~ (^|[^a-z0-9])(org2|org-2|production|prod)([^a-z0-9]|$) ]] || \
        [[ "$lower_name" == "datadog" ]] || \
        [[ "$lower_name" == "datadog inc" ]] || \
        [[ "$lower_name" == "datadog inc." ]]; then
-        echo "Error: Refusing to run against shared/production org '${org_name}' (current_org: ${effective_id})." >&2
+        echo "Error: Refusing to run against shared/production org '${org_name}' (org: ${effective_id})." >&2
         echo "AAP automated IP blocking must only be configured in a dedicated test/sandbox org." >&2
         return 1
     fi
 
-    if [ "$current_id" != "$expected_org_id" ] && [ "$effective_id" != "$expected_org_id" ]; then
-        echo "Error: Authenticated current_org '${effective_id}' (id: '${current_id}', name: '${org_name:-<unnamed>}') does not match expected DD_TEST_ORG_ID '${expected_org_id}'." >&2
+    if [ "$org_id" != "$expected_org_id" ] && [ "$effective_id" != "$expected_org_id" ]; then
+        echo "Error: Authenticated org '${effective_id}' (id: '${org_id}', name: '${org_name:-<unnamed>}') does not match expected DD_TEST_ORG_ID '${expected_org_id}'." >&2
         echo "Failing closed: refusing to mutate rules in an unexpected org." >&2
         return 1
     fi
 
-    echo "Target Datadog org verified: ${org_name:-<unnamed>} (current_org: ${effective_id}, site: ${DD_SITE})"
+    echo "Target Datadog org verified: ${org_name:-<unnamed>} (org: ${effective_id}, site: ${DD_SITE})"
     return 0
 }
 
