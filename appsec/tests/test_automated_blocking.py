@@ -46,7 +46,29 @@ ATTACKER_NET = ipaddress.IPv4Network("198.51.100.0/24")
 BENIGN_NET = ipaddress.IPv4Network("203.0.113.0/24")
 
 BLOCK_HTML = (
-    "<html><body>You've been blocked - Security provided by Datadog</body></html>"
+    "<!DOCTYPE html><html><head><title>You've been blocked</title></head>"
+    "<body><h1>You've been blocked</h1>"
+    "<footer>Security provided by "
+    '<a href="https://www.datadoghq.com/product/application-security-monitoring/">'
+    "Datadog</a></footer></body></html>"
+)
+BLOCK_JSON = json.dumps(
+    {
+        "errors": [
+            {
+                "title": "You've been blocked",
+                "detail": (
+                    "Sorry, you cannot access this page. Please contact the "
+                    "customer service team. Security provided by Datadog."
+                ),
+            }
+        ]
+    }
+)
+GENERIC_BLOCK_TITLE_HTML = (
+    "<html><head><title>You've been blocked</title></head>"
+    "<body><h1>You've been blocked</h1>"
+    "<p>Blocked by corporate reverse proxy</p></body></html>"
 )
 
 
@@ -267,6 +289,65 @@ class TestAutomatedIpBlockingScenario(unittest.TestCase):
         assert wait_step.outcome == "failure"
         assert "without Datadog AppSec block markers" in wait_step.summary
         mock_cleanup.assert_not_called()
+
+    def test_lab_accepts_datadog_json_and_html_and_rejects_unattributed_title(
+        self,
+    ) -> None:
+        cases = [
+            ("application/json", BLOCK_JSON, True),
+            ("text/html; charset=utf-8", BLOCK_HTML, True),
+            ("text/html; charset=utf-8", GENERIC_BLOCK_TITLE_HTML, False),
+        ]
+        for content_type, body, expect_success in cases:
+            scanner_done = False
+
+            def handler(
+                request: httpx.Request,
+                ct: str = content_type,
+                b: str = body,
+            ) -> httpx.Response:
+                nonlocal scanner_done
+                xff = request.headers.get("x-forwarded-for", "")
+                ua = request.headers.get("user-agent", "")
+                if ua == SCANNER_USER_AGENT:
+                    scanner_done = True
+                    return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
+                if scanner_done and xff.startswith("198.51.100."):
+                    return httpx.Response(
+                        HTTPStatus.FORBIDDEN,
+                        headers={"content-type": ct},
+                        text=b,
+                    )
+                return httpx.Response(HTTPStatus.OK, json={"status": "ok"})
+
+            def fake_get_client(
+                *,
+                headers: dict[str, str] | None = None,
+                fn: Callable[[httpx.Request], httpx.Response] = handler,
+            ) -> httpx.Client:
+                return _make_mock_client(fn, headers=headers)
+
+            with (
+                patch(
+                    "traffic_generator.core.scenarios.automated_blocking.get_client",
+                    side_effect=fake_get_client,
+                ),
+                patch(
+                    "traffic_generator.core.model.get_client",
+                    side_effect=fake_get_client,
+                ),
+                patch(
+                    "traffic_generator.core.scenarios.automated_blocking.cleanup_denylist_ip",
+                    return_value=(False, "skipped"),
+                ) as mock_cleanup,
+            ):
+                result = AutomatedIpBlockingScenario().execute()
+
+            assert result.succeeded is expect_success, (
+                f"Expected succeeded={expect_success} for {content_type}: {body}"
+            )
+            if not expect_success:
+                mock_cleanup.assert_not_called()
 
     def test_timeout_returns_actionable_failure(self) -> None:
         seen_xff: list[str] = []
@@ -1037,6 +1118,63 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             )
             assert res_missing_rel.returncode != 0
             assert "current_user" in res_missing_rel.stderr
+
+            # Regression: missing public_id with org2 name MUST still be rejected
+            state["current_user_payload"] = {
+                "data": {
+                    "id": "user-uuid-1",
+                    "type": "users",
+                    "relationships": {
+                        "org": {"data": {"id": "org2-uuid", "type": "orgs"}}
+                    },
+                },
+                "included": [
+                    {
+                        "id": "org2-uuid",
+                        "type": "orgs",
+                        "attributes": {"name": "Datadog (org2)"},
+                    }
+                ],
+            }
+            state["requests"].clear()
+            res_org2_no_pub = self._run_script(
+                CREATE_RULE_SCRIPT,
+                [],
+                {**base_env, "DD_TEST_ORG_ID": "org2-uuid"},
+            )
+            assert res_org2_no_pub.returncode != 0
+            assert (
+                "Refusing to run against shared/production org"
+                in res_org2_no_pub.stderr
+            )
+            assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
+
+            # Empty org name MUST fail closed
+            state["current_user_payload"] = {
+                "data": {
+                    "id": "user-uuid-1",
+                    "type": "users",
+                    "relationships": {
+                        "org": {"data": {"id": "child-org-id", "type": "orgs"}}
+                    },
+                },
+                "included": [
+                    {
+                        "id": "child-org-id",
+                        "type": "orgs",
+                        "attributes": {"name": "", "public_id": "child-pub-id"},
+                    }
+                ],
+            }
+            state["requests"].clear()
+            res_empty_name = self._run_script(
+                CREATE_RULE_SCRIPT,
+                [],
+                {**base_env, "DD_TEST_ORG_ID": "child-pub-id"},
+            )
+            assert res_empty_name.returncode != 0
+            assert "empty org name" in res_empty_name.stderr
+            assert not any(m in ("POST", "PUT") for m, _, _ in state["requests"])
         finally:
             server.shutdown()
             server.server_close()
@@ -1194,6 +1332,7 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             "<html><body><h1>403 Forbidden</h1>"
             "<p>Your request has been blocked by the proxy access policy</p>"
             "</body></html>",
+            GENERIC_BLOCK_TITLE_HTML,
         ):
             proxy_res = self._run_detonate_phase2(
                 block_content_type="text/html; charset=utf-8",
@@ -1203,12 +1342,16 @@ class TestRuleAndDetonateScripts(unittest.TestCase):
             assert "Automated IP blocking verified!" not in proxy_res.stdout
             assert "without Datadog AppSec block markers" in proxy_res.stderr
 
-        appsec_res = self._run_detonate_phase2(
-            block_content_type="text/html; charset=utf-8",
-            block_body=BLOCK_HTML,
-        )
-        assert appsec_res.returncode == 0, appsec_res.stderr
-        assert "Automated IP blocking verified!" in appsec_res.stdout
+        for content_type, body in (
+            ("text/html; charset=utf-8", BLOCK_HTML),
+            ("application/json", BLOCK_JSON),
+        ):
+            appsec_res = self._run_detonate_phase2(
+                block_content_type=content_type,
+                block_body=body,
+            )
+            assert appsec_res.returncode == 0, appsec_res.stderr
+            assert "Automated IP blocking verified!" in appsec_res.stdout
 
 
 if __name__ == "__main__":

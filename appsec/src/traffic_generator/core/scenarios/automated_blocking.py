@@ -16,7 +16,6 @@ from traffic_generator.core.model import (
     appsec_attacker_unblock_link,
     datadog_app_host,
     get_client,
-    is_block_response,
 )
 from traffic_generator.core.registry import register
 
@@ -46,6 +45,47 @@ SUPPORTED_DATADOG_SITES = frozenset(
 
 RFC5737_ATTACKER_PREFIX = "198.51.100."
 RFC5737_BENIGN_PREFIX = "203.0.113."
+
+DATADOG_BLOCK_TITLE_MARKERS = (
+    "you've been blocked",
+    "you&#39;ve been blocked",
+    "you&#x27;ve been blocked",
+    "you&apos;ve been blocked",
+)
+
+
+def is_datadog_appsec_block_response(response: httpx.Response | None) -> bool:
+    """Return True only for HTTP 403 responses carrying Datadog AppSec attribution."""
+    if response is None or response.status_code != HTTPStatus.FORBIDDEN:
+        return False
+
+    content_type = response.headers.get("content-type", "").lower()
+    if (
+        content_type
+        and "application/json" not in content_type
+        and "text/html" not in content_type
+    ):
+        return False
+
+    try:
+        body = response.text.lower()
+    except httpx.ResponseNotRead:
+        try:
+            response.read()
+            body = response.text.lower()
+        except httpx.HTTPError:
+            return False
+
+    has_title = any(marker in body for marker in DATADOG_BLOCK_TITLE_MARKERS)
+    has_attribution = (
+        "security provided by datadog" in body
+        or ("application/json" in content_type and "datadoghq.com" in body)
+        or (
+            "security provided by" in body
+            and (">datadog<" in body or "datadoghq.com" in body)
+        )
+    )
+    return has_title and has_attribution
 
 
 def random_rfc5737_attacker_ip() -> str:
@@ -335,28 +375,15 @@ class AutomatedIpBlockingScenario(Scenario):
         sent = 0
         non_ok = 0
         for idx in range(attempts):
-            try:
-                response = attacker_client.get(
-                    "/health",
-                    headers={"User-Agent": SCANNER_USER_AGENT},
-                )
-            except AppSecBlockedError:
-                self._trigger_ok = True
-                return StepSummary(
-                    outcome="success",
-                    summary=(
-                        f"Sent {sent + 1} scanner requests from `{self.attacker_ip}` "
-                        "(attacker already blocked during trigger phase)."
-                    ),
-                )
-            except httpx.HTTPError as error:
+            probe_status, probe_error = self._send_scanner_request(attacker_client)
+            if probe_error is not None:
                 return StepSummary(
                     outcome="failure",
-                    summary=f"Scanner request failed: {error}",
+                    summary=f"Scanner request failed: {probe_error}",
                 )
 
             sent += 1
-            if is_block_response(response):
+            if probe_status == "blocked":
                 self._trigger_ok = True
                 return StepSummary(
                     outcome="success",
@@ -365,7 +392,7 @@ class AutomatedIpBlockingScenario(Scenario):
                         "(AppSec block observed during trigger phase)."
                     ),
                 )
-            if response.status_code != HTTPStatus.OK:
+            if probe_status != "ok":
                 non_ok += 1
 
             if idx + 1 < attempts and interval > 0:
@@ -389,6 +416,28 @@ class AutomatedIpBlockingScenario(Scenario):
             ),
         )
 
+    @staticmethod
+    def _send_scanner_request(
+        attacker_client: httpx.Client,
+    ) -> tuple[str, str | None]:
+        try:
+            response = attacker_client.get(
+                "/health",
+                headers={"User-Agent": SCANNER_USER_AGENT},
+            )
+        except AppSecBlockedError as error:
+            if is_datadog_appsec_block_response(error.response):
+                return "blocked", None
+            return "non_ok", None
+        except httpx.HTTPError as error:
+            return "error", str(error)
+
+        if is_datadog_appsec_block_response(response):
+            return "blocked", None
+        if response.status_code == HTTPStatus.OK:
+            return "ok", None
+        return "non_ok", None
+
     def _poll_until_blocked(
         self,
         attacker_client: httpx.Client,
@@ -406,8 +455,11 @@ class AutomatedIpBlockingScenario(Scenario):
                     "/health",
                     headers={"User-Agent": PROBE_USER_AGENT},
                 )
-            except AppSecBlockedError:
-                return True, polls, time.monotonic() - started_at, None, False
+            except AppSecBlockedError as error:
+                if is_datadog_appsec_block_response(error.response):
+                    return True, polls, time.monotonic() - started_at, None, False
+                unrecognized_403_seen = True
+                response = None
             except httpx.HTTPError as error:
                 return (
                     False,
@@ -417,10 +469,11 @@ class AutomatedIpBlockingScenario(Scenario):
                     unrecognized_403_seen,
                 )
 
-            if is_block_response(response):
-                return True, polls, time.monotonic() - started_at, None, False
-            if response.status_code == HTTPStatus.FORBIDDEN:
-                unrecognized_403_seen = True
+            if response is not None:
+                if is_datadog_appsec_block_response(response):
+                    return True, polls, time.monotonic() - started_at, None, False
+                if response.status_code == HTTPStatus.FORBIDDEN:
+                    unrecognized_403_seen = True
 
             elapsed = time.monotonic() - started_at
             if elapsed >= poll_timeout:

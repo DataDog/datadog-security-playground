@@ -241,11 +241,21 @@ http_probe_block() {
         content_type="$(grep -i '^content-type:' "$headers_file" | tail -n 1 | tr '[:upper:]' '[:lower:]' || true)"
         if [ -z "$content_type" ] || [[ "$content_type" == *"text/html"* ]] || [[ "$content_type" == *"application/json"* ]]; then
             body_lower="$(tr '[:upper:]' '[:lower:]' < "$body_file")"
+            local has_title=false has_dd_attr=false
             if [[ "$body_lower" == *"you've been blocked"* ]] || \
                [[ "$body_lower" == *"you&#39;ve been blocked"* ]] || \
                [[ "$body_lower" == *"you&#x27;ve been blocked"* ]] || \
-               [[ "$body_lower" == *"you&apos;ve been blocked"* ]] || \
-               [[ "$body_lower" == *"security provided by datadog"* ]]; then
+               [[ "$body_lower" == *"you&apos;ve been blocked"* ]]; then
+                has_title=true
+            fi
+            if [[ "$body_lower" == *"security provided by datadog"* ]]; then
+                has_dd_attr=true
+            elif [[ "$content_type" == *"application/json"* ]] && [[ "$body_lower" == *"datadoghq.com"* ]]; then
+                has_dd_attr=true
+            elif [[ "$body_lower" == *"security provided by"* ]] && { [[ "$body_lower" == *">datadog<"* ]] || [[ "$body_lower" == *"datadoghq.com"* ]]; }; then
+                has_dd_attr=true
+            fi
+            if [ "$has_title" = "true" ] && [ "$has_dd_attr" = "true" ]; then
                 is_block="true"
             fi
         fi

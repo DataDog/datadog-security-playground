@@ -91,7 +91,7 @@ verify_test_org() {
     fi
 
     local user_url="${DD_API_BASE_URL}/api/v2/current_user"
-    local response http_status body parsed
+    local response http_status body org_id matched_org attr_public_id org_name effective_id lower_name
 
     response="$(curl -sS -G "$user_url" \
         ${DD_AUTH_HEADERS[@]+"${DD_AUTH_HEADERS[@]}"} \
@@ -106,33 +106,27 @@ verify_test_org() {
         return 1
     fi
 
-    parsed="$(printf '%s' "$body" | jq -r '
-        (.data.relationships.org.data.id // "") as $oid |
-        if $oid == "" then
-            empty
-        else
-            ([(.included // [])[] | select(.type == "orgs" and .id == $oid)] | first) as $org |
-            if $org == null then
-                empty
-            else
-                [
-                    $oid,
-                    ($org.attributes.public_id // ""),
-                    ($org.attributes.name // "")
-                ] | @tsv
-            end
-        end
-    ' 2>/dev/null || true)"
-
-    if [ -z "$parsed" ]; then
-        echo "Error: GET /api/v2/current_user did not return an authenticated org relationship and matching included org; failing closed." >&2
+    org_id="$(printf '%s' "$body" | jq -r '.data.relationships.org.data.id // empty' 2>/dev/null || true)"
+    if [ -z "$org_id" ]; then
+        echo "Error: GET /api/v2/current_user did not return data.relationships.org.data.id; failing closed." >&2
         return 1
     fi
 
-    local org_id attr_public_id org_name effective_id lower_name
-    IFS=$'\t' read -r org_id attr_public_id org_name <<EOF
-$parsed
-EOF
+    matched_org="$(printf '%s' "$body" | jq -c --arg oid "$org_id" '
+        ([(.included // [])[] | select(.type == "orgs" and .id == $oid)] | first) // empty
+    ' 2>/dev/null || true)"
+    if [ -z "$matched_org" ]; then
+        echo "Error: GET /api/v2/current_user did not include a matching org entry for id '${org_id}'; failing closed." >&2
+        return 1
+    fi
+
+    attr_public_id="$(printf '%s' "$matched_org" | jq -r '.attributes.public_id // empty' 2>/dev/null || true)"
+    org_name="$(printf '%s' "$matched_org" | jq -r '.attributes.name // empty' 2>/dev/null || true)"
+
+    if [ -z "$(printf '%s' "$org_name" | tr -d '[:space:]')" ]; then
+        echo "Error: GET /api/v2/current_user returned an empty org name for id '${org_id}'; failing closed." >&2
+        return 1
+    fi
 
     effective_id="${attr_public_id:-$org_id}"
 

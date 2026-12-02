@@ -44,15 +44,24 @@ APPSEC_BLOCK_RESPONSE_MARKERS = (
 class AppSecBlockedError(RuntimeError):
     """Raised when Datadog AppSec blocks an HTTP request."""
 
-    def __init__(self, *, request_route: str | None = None) -> None:
-        """Store the blocked request route for scenario error reporting."""
+    def __init__(
+        self,
+        *,
+        request_route: str | None = None,
+        response: httpx.Response | None = None,
+    ) -> None:
+        """Store the blocked request route and response for scenario reporting."""
         self.request_route = request_route
+        self.response = response
         super().__init__("Request blocked by Datadog AppSec")
 
 
 def raise_if_block_response(response: httpx.Response) -> None:
     if is_block_response(response):
-        raise AppSecBlockedError(request_route=response.request.url.path)
+        raise AppSecBlockedError(
+            request_route=response.request.url.path,
+            response=response,
+        )
 
 
 def get_client(*, headers: dict[str, str] | None = None) -> httpx.Client:
