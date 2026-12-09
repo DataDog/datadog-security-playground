@@ -263,6 +263,19 @@ kubectl exec -it -n playground deploy/playground-app -- /scenarios/findings-gene
 kubectl exec -it -n playground deploy/playground-app -- /scenarios/findings-generator/detonate.sh [chmod|chown|link|rename|open|unlink|utimes]
 ```
 
+#### 6. Shai-Hulud npm Supply Chain Worm
+- **Location**: `scenarios/shai-hulud/`
+- **Description**: Simulates the Shai-Hulud npm worm. Installing a compromised package runs a preinstall dropper that steals npm, GitHub, and cloud credentials, scans for secrets, exfiltrates them, plants a GitHub Actions workflow, and republishes itself
+- **Attack Vector**: Compromised npm dependency (install-time lifecycle script)
+- **Impact**: Credential theft, secret exfiltration, CI persistence, worm propagation through the victim's packages
+- **Detection**: Workload Protection Supply chain secret exfiltration signal, with every event attributed to the package name, version, and integrity hash (Agent 7.87+)
+- **Technical Features**: Preinstall dropper, stub TruffleHog scan, AWS IMDS credential theft, double-base64 exfiltration, workflow persistence, dry-run republish. Fake credentials only
+
+**How to Run:**
+```bash
+kubectl exec -it -n playground deploy/playground-app -- /scenarios/shai-hulud/detonate.sh --wait
+```
+
 ## 🎯 Atomic test organization
 
 [Atomic Red Team](https://atomicredteam.io/) often contains multiple tests for the same ATT&CK technique. For example, the test identifier T1136.001-1 refers to the first test for MITRE ATT&CK technique T1136.001 (Create Account: Local Account). This test creates an account on a Linux system. The second test, T1136.001-2, creates an account on a MacOS system.
