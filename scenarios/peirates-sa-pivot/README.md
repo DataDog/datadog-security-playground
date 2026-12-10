@@ -20,12 +20,12 @@ already has code execution in the `langflow-vulnerable` pod (e.g. via the
    SA — `playground-sa` — so the audit events show the workload SA creating a
    pod with another identity) writes a marker file (`/etc/PWNED-BY-PEIRATES`)
    into the host's `/etc`
-7. Verifies the host artifacts on every node, then fully restores:
-   host files (a pre-existing crontab is never touched), attack/debug pods,
-   the RBAC grant and the staged binary
+7. Checks for host artifacts on every node and attempts cleanup. Cleanup can
+   delete an existing node crontab, including unrelated scheduled jobs.
+   Interrupting the scenario can leave host changes and elevated RBAC in place.
 
-The planted cron callback points at `127.0.0.1:4444` (inert) and Amazon Linux
-nodes ship no crond, so the persistence line never fires.
+The cron entry targets the node's loopback interface. A running cron service
+can execute it.
 
 ## Run
 
@@ -39,5 +39,5 @@ Prerequisites: `kubectl` configured for the playground cluster, the
 `langflow-vulnerable` deployment running in the `playground` namespace, and
 internet access to download the peirates release.
 
-Flags: `-w/--wait`, `-s/--silent`, `-n/--namespace` (default `playground`),
+Flags: `-w/--wait`, `-s/--silent`, `-n/--namespace` (only `playground` is supported),
 `--dry-run`. Shared helpers: [`scripts/k8s_tool.py`](../../scripts/k8s_tool.py).

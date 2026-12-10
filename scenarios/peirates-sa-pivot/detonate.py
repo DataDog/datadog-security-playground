@@ -140,6 +140,8 @@ def run_on_node(r, node, shcmd, timeout=180):
 
 def main():
     r = Runner.from_args(description=__doc__.splitlines()[0])
+    if r.namespace != "playground":
+        raise RuntimeError("This scenario's RBAC manifest is scoped to the playground namespace.")
 
     r.banner("Educational Security Simulation — Peirates SA pivot → hostPath escape",
              warning="This is a SIMULATION for demonstration purposes only! "
