@@ -1,13 +1,13 @@
 # Datadog resources. The API key can be the same one the agent uses; the app
-# key is only needed when enable_cadr_rules is true (permissions in README).
+# key is needed to manage or remove CADR rules (permissions in README).
 
 provider "datadog" {
   api_key = var.datadog_api_key
   app_key = var.datadog_app_key
   api_url = "https://api.${var.datadog_site}"
 
-  # With rules disabled there are no Datadog resources to manage. The Agent
-  # and Forwarder send telemetry with the API key alone.
+  # Only validate credentials up front when creating rules. The Agent and
+  # Forwarder send telemetry with the API key alone.
   validate = var.enable_cadr_rules
 }
 

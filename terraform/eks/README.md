@@ -8,7 +8,7 @@ The Terraform code inside this repository provides a simple way to create an EKS
 - AWS CLI: the Kubernetes and Helm providers get cluster tokens with `aws eks get-token`
 - Terraform installed (>= 1.3)
 - Datadog API key
-- Datadog application key only with `enable_cadr_rules=true` — [Organization Settings → Application Keys](https://app.datadoghq.com/organization-settings/application-keys). It needs the `security_monitoring_cws_agent_rules_write` (agent rules) and `security_monitoring_rules_write` (backend rules) permissions. With rules disabled (the default), the Agent and Forwarder need only the API key
+- Datadog application key to manage the optional CADR rules. It needs the `security_monitoring_cws_agent_rules_write` (agent rules) and `security_monitoring_rules_write` (backend rules) permissions. When switching `enable_cadr_rules` from `true` to `false`, keep supplying the app key until Terraform has deleted the rules. The Agent and Forwarder need only the API key. [Organization Settings → Application Keys](https://app.datadoghq.com/organization-settings/application-keys)
 - (Optional) Datadog site if yours differs from `datadoghq.com`.
 
 ## Deployment
@@ -54,6 +54,7 @@ This deploys:
 - Playground application
 - Datadog CSM Threats agent rule `imds_v2_tracking` and the `[CADR] Cryptomining attack chain detected` backend rule, if enabled (see [Datadog Resources](#datadog-resources))
 - AWS CloudTrail collection into Datadog, unless disabled (see [CloudTrail Logs](#cloudtrail-logs))
+- EKS audit log collection into Datadog, unless disabled (see [EKS Audit Logs](#eks-audit-logs))
 
 The EKS deployment pins both the node Agent and Cluster Agent to stable **7.85.0** using module-specific Helm values applied after `deploy/datadog-agent.yaml`. Use `extra_agent_values` to override these images.
 
@@ -96,7 +97,6 @@ module "playground" {
 
   region          = "us-east-1"
   datadog_api_key = var.datadog_api_key
-  # datadog_app_key is only needed with enable_cadr_rules=true.
 }
 ```
 
@@ -172,15 +172,15 @@ Notes:
 
 It reuses the Datadog Forwarder Lambda from [CloudTrail Logs](#cloudtrail-logs) (creating it if `enable_cloudtrail=false`), and subscribes the log group `/aws/eks/<cluster>/cluster` to it. EKS writes raw Kubernetes audit events to the `kube-apiserver-audit-*` streams in this group. Since this module enables only audit logging, the subscription forwards the full audit stream without filtering events or projecting fields. It is **on by default**; set `enable_eks_audit_logs_to_datadog=false` to skip.
 
-Verify after the first apply:
+After the stage 2 apply, verify delivery in Datadog.
 
 1. Wait a few minutes — audit events transit CloudWatch before the Forwarder sees them.
-2. In [Log Explorer](https://app.datadoghq.com/logs), filter `source:kubernetes.audit`: events from `audit.k8s.io` should appear. If they arrive under a different `source`, add a pipeline remapping it to `kubernetes.audit` (match on the `@aws.awslogs.logGroup` attribute), since the out-of-the-box Kubernetes audit rules query `source:kubernetes.audit`.
-3. End-to-end check: `kubectl exec` into the `playground-app` pod, then find the matching `create pods/exec` audit event with `source:kubernetes.audit @objectRef.subresource:exec`.
+2. Filter Log Explorer by `source:kubernetes.audit` to find audit events. [Datadog EKS audit log collection guide](https://docs.datadoghq.com/integrations/guide/amazon-eks-audit-logs/)
+3. Run `kubectl exec` against the `playground-app` pod and look for the matching event with `source:kubernetes.audit @objectRef.resource:pods @objectRef.subresource:exec`.
 
 Notes:
 
-- EKS manages the audit policy: exec requests should arrive with their request object. Verify with the end-to-end check above before writing rules that depend on request bodies.
+- EKS manages the audit policy. Inspect a sample event before using request body fields in a detection rule.
 - Denied requests are forwarded too (no filter pattern) — several detections key on them.
 - Audit volume on a short-lived demo cluster is small; every event is billed as a Datadog log.
 
@@ -195,7 +195,8 @@ Notes:
 - Datadog Agent deployed via Helm chart
 - Ubuntu test pod for experimentation
 - Pod Identity associations for AWS IAM integration
-- Multi-region CloudTrail trail, S3 bucket, and Datadog Forwarder Lambda (unless `enable_cloudtrail=false`)
+- Multi-region CloudTrail trail and S3 bucket (unless `enable_cloudtrail=false`)
+- Shared Datadog Forwarder Lambda when either CloudTrail collection or EKS audit forwarding is enabled
 - CloudWatch subscription sending the EKS control-plane audit log to the Forwarder (unless `enable_eks_audit_logs_to_datadog=false`)
 - `[CADR]` agent and backend detection rules (only with `enable_cadr_rules=true`)
 
@@ -220,4 +221,4 @@ Notes:
 
 **Provider initialization errors**: Make sure to follow the two-stage deployment process. The Kubernetes provider needs the cluster to exist before it can initialize.
 
-**`AccessDenied` on CloudTrail, CloudFormation, or Lambda, or `MaximumNumberOfTrailsExceededException`**: CloudTrail collection is on by default; set `enable_cloudtrail=false` if the account doesn't allow it (see [CloudTrail Logs](#cloudtrail-logs)).
+**`AccessDenied` or `MaximumNumberOfTrailsExceededException`** — Set `enable_cloudtrail=false` if the account restricts CloudTrail creation. If the account also restricts the shared Forwarder stack, set both `enable_cloudtrail=false` and `enable_eks_audit_logs_to_datadog=false`. See [CloudTrail Logs](#cloudtrail-logs) and [EKS Audit Logs](#eks-audit-logs).
