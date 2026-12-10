@@ -1,7 +1,10 @@
 """Offline safety regressions for the scenario entry point."""
 
+import io
+import runpy
 import sys
 import unittest
+from contextlib import redirect_stderr
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
@@ -16,6 +19,18 @@ class ScenarioSafetyTests(unittest.TestCase):
             self.assertRaisesRegex(RuntimeError, "playground"),
         ):
             detonate.main()
+
+    def test_interrupted_cli_reports_residual_access(self):
+        stderr = io.StringIO()
+        with (
+            patch.object(detonate.Runner, "from_args", side_effect=KeyboardInterrupt),
+            patch("subprocess.run", side_effect=AssertionError("unexpected process")),
+            redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as exit_status,
+        ):
+            runpy.run_path(detonate.__file__, run_name="__main__")
+        self.assertEqual(exit_status.exception.code, 130)
+        self.assertIn("permissions and host changes may remain", stderr.getvalue())
 
     def test_concurrent_operator_keeps_their_debugger(self):
         runner = detonate.Runner(silent=True)

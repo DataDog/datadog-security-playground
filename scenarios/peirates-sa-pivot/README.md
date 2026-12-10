@@ -1,5 +1,9 @@
 # peirates-sa-pivot
 
+Use a disposable cluster with disposable worker nodes. Cleanup can remove a
+whole node crontab, including jobs that predate the run. Tearing down the
+cluster and its workers discards any permissions and host changes left behind.
+
 Executes the workload-to-node privilege-escalation chain with the real
 [peirates](https://github.com/inguardians/peirates) tool, assuming the attacker
 already has code execution in the `langflow-vulnerable` pod (e.g. via the
@@ -20,9 +24,9 @@ already has code execution in the `langflow-vulnerable` pod (e.g. via the
    SA — `playground-sa` — so the audit events show the workload SA creating a
    pod with another identity) writes a marker file (`/etc/PWNED-BY-PEIRATES`)
    into the host's `/etc`
-7. Checks for host artifacts on every node and attempts cleanup. Cleanup can
-   delete an existing node crontab, including unrelated scheduled jobs.
-   Interrupting the scenario can leave host changes and elevated RBAC in place.
+7. Checks for host artifacts on every node. At the start of cleanup the runner
+   revokes the workload grant, then attempts to remove the remaining artifacts.
+   Interrupting an earlier step can leave the grant active.
 
 The cron entry targets the node's loopback interface. A running cron service
 can execute it.

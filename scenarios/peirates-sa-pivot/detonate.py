@@ -157,8 +157,8 @@ def main():
         raise RuntimeError("This scenario's RBAC manifest is scoped to the playground namespace.")
 
     r.banner("Educational Security Simulation — Peirates SA pivot → hostPath escape",
-             warning="This is a SIMULATION for demonstration purposes only! "
-                     "Run only on clusters you own, with permission.")
+             warning="Use a disposable cluster with disposable worker nodes. "
+                     "Cleanup can delete existing node crontabs.")
 
     pod, node, image = get_langflow_pod(r)
     uid = r.pod_uid(pod)
@@ -237,22 +237,30 @@ spec:
             print(f"  {n}:\n{logs.strip()}\n")
     r.confirm()
 
-    r.step("Cleanup — restore node files, pods, RBAC and the staged binary")
+    r.step("Cleanup — revoke workload access and remove scenario artifacts")
+    r.run(["kubectl", "delete", "-f", MANIFEST, "--ignore-not-found"])
     for n in nodes(r):
         run_on_node(r, n,
                     f"grep -q {CALLBACK_PORT} /host/etc/crontab 2>/dev/null && "
                     f"rm -f /host/etc/crontab; "
                     f"rm -f /host/etc/{MARKER_FILE}")
     r.kubectl("delete", f"pod/{MARKER_POD}", "--ignore-not-found", check=False)
-    r.run(["kubectl", "delete", "-f", MANIFEST, "--ignore-not-found"])
     pod_exec(r, pod, f"rm -f {PEIRATES_IN_POD} /tmp/a2.yaml", check=False)
 
-    r.done(f"Attack chain completed and cluster restored (join key: langflow pod UID {uid}).")
+    if r.dry_run:
+        r.done("Dry run finished.")
+    else:
+        r.done(f"Cleanup attempted. Marker success and cluster restoration are unverified "
+               f"(pod UID {uid}).")
 
 
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        print("Interrupted. Temporary workload permissions and host changes may remain "
+              "until the disposable cluster and its workers are torn down.", file=sys.stderr)
+        sys.exit(130)
     except RuntimeError as e:
         print(f"{RED}ERROR: {e}{NC}", file=sys.stderr)
         sys.exit(1)
