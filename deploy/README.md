@@ -14,3 +14,30 @@ kubectl apply -f deploy/namespace.yaml -f deploy/app.yaml
 # Verify
 kubectl get pods -n playground
 ```
+
+## Scheduled Detonations
+
+### Hourly RCE-malware detonation
+
+`cronjob-scenario-detonator.yaml` detonates the `rce-malware` scenario every hour to generate a recurring signal stream. It is self-contained (it runs the app in its own pod and attacks it via `/inject`):
+
+```bash
+kubectl apply -f deploy/cronjob-scenario-detonator.yaml
+```
+
+### Daily peirates detonation
+
+`cronjob-peirates-detonator.yaml` detonates the `k8s-peirates` scenario once a day. Unlike the RCE-malware detonator it drives the attack through `kubectl` (staging the attacker pod, exec-ing into it, tearing it down), so it needs the deliberately high-privileged `scenario-detonator` service account — apply the RBAC manifest first:
+
+```bash
+kubectl apply -f deploy/rbac-scenario-detonator.yaml \
+                  -f deploy/cronjob-peirates-detonator.yaml
+
+# Follow the next detonation
+kubectl get cronjobs -n playground
+kubectl logs -n playground job/peirates-detonator-<timestamp>
+```
+
+The schedule is staggered from the ECS daily detonation (see `terraform/ecs-ec2/scheduled-detonation.tf`) so the EKS and ECS signal streams stay distinguishable.
+
+> ⚠️ The `scenario-detonator` SA can create cluster-scoped RBAC (it must, to stage the peirates manifest). It is attack surface in its own right — keep it in the playground namespace.
