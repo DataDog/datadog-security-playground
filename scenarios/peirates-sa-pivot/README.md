@@ -49,3 +49,28 @@ Flags: `-w/--wait`, `-s/--silent`, `-n/--namespace` (only `playground` is suppor
 The runner stops before reading or deleting a debugger pod if its name cannot
 be matched to the creation response or another debugger appears concurrently.
 Run the offline checks with `python3 scenarios/peirates-sa-pivot/test_safety.py`.
+
+## After an interrupted run
+
+If you are discarding the playground immediately, tear down the cluster and its
+worker nodes. If the cluster will stay up, revoke the scenario's workload grant
+first. Set `PLAYGROUND_CONTEXT` to the kubeconfig context for the interrupted playground.
+
+```bash
+kubectl --context "${PLAYGROUND_CONTEXT:?set PLAYGROUND_CONTEXT}" -n playground get rolebinding langflow-sa-pod-creator -o yaml
+```
+
+Confirm this is the scenario's binding: it refers to the Role
+`langflow-sa-pod-creator` and its only subject is the `default` ServiceAccount in
+`playground`. The scenario uses one binding per namespace, so revoking it affects
+any other run sharing that binding. If the binding predates the scenario or is
+needed by another workload, leave it in place for cluster teardown.
+
+```bash
+kubectl --context "${PLAYGROUND_CONTEXT:?set PLAYGROUND_CONTEXT}" -n playground delete rolebinding langflow-sa-pod-creator --ignore-not-found
+kubectl --context "${PLAYGROUND_CONTEXT:?set PLAYGROUND_CONTEXT}" -n playground get rolebinding langflow-sa-pod-creator --ignore-not-found -o name
+```
+
+A successful, empty final lookup confirms the binding is gone. The Role can
+remain: it grants permissions through bindings. Already-created pods and worker
+files can still exist until teardown.
