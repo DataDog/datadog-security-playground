@@ -1,6 +1,7 @@
 from .model import ScenarioGroup
 from .registry import register_group
 from .scenarios.ato_detection import CredentialStuffingAtoScenario
+from .scenarios.automated_blocking import AutomatedIpBlockingScenario
 from .scenarios.rasp_detection import RaspLfiScenario, RaspShiScenario, RaspSsrfScenario
 from .scenarios.threat_detection import (
     HealthCommandInjectionThreatScenario,
@@ -48,3 +49,12 @@ class AccountTakeoverScenarioGroup(ScenarioGroup):
     name = "AccountTakeover"
     display_name = "Account Takeover"
     scenarios = (CredentialStuffingAtoScenario,)
+
+
+@register_group
+class ProtectionScenarioGroup(ScenarioGroup):
+    """Automated protection scenarios that verify active blocking responses."""
+
+    name = "Protection"
+    display_name = "Protection"
+    scenarios = (AutomatedIpBlockingScenario,)

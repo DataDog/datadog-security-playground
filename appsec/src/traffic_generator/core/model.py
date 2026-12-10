@@ -44,15 +44,24 @@ APPSEC_BLOCK_RESPONSE_MARKERS = (
 class AppSecBlockedError(RuntimeError):
     """Raised when Datadog AppSec blocks an HTTP request."""
 
-    def __init__(self, *, request_route: str | None = None) -> None:
-        """Store the blocked request route for scenario error reporting."""
+    def __init__(
+        self,
+        *,
+        request_route: str | None = None,
+        response: httpx.Response | None = None,
+    ) -> None:
+        """Store the blocked request route and response for scenario reporting."""
         self.request_route = request_route
+        self.response = response
         super().__init__("Request blocked by Datadog AppSec")
 
 
 def raise_if_block_response(response: httpx.Response) -> None:
     if is_block_response(response):
-        raise AppSecBlockedError(request_route=response.request.url.path)
+        raise AppSecBlockedError(
+            request_route=response.request.url.path,
+            response=response,
+        )
 
 
 def get_client(*, headers: dict[str, str] | None = None) -> httpx.Client:
@@ -79,9 +88,26 @@ class StepSummary:
     meta: dict[str, Any] | None = None
 
 
-def appsec_attacker_unblock_link(source_ip: str) -> str:
+_APP_PREFIX_DATADOG_SITES = frozenset({"datadoghq.com", "datadoghq.eu", "ddog-gov.com"})
+
+
+def datadog_app_host(site: str | None = None) -> str:
+    raw_site = (
+        site if site is not None else os.getenv("DD_SITE", DATADOG_SITE)
+    ).strip()
+    resolved = raw_site or "datadoghq.com"
+    if resolved in _APP_PREFIX_DATADOG_SITES:
+        return f"app.{resolved}"
+    return resolved
+
+
+def appsec_attacker_unblock_link(
+    source_ip: str,
+    *,
+    site: str | None = None,
+) -> str:
     return (
-        f"https://app.{DATADOG_SITE}/security/appsec/investigate/attackers"
+        f"https://{datadog_app_host(site)}/security/appsec/investigate/attackers"
         f"?column=count&fromUser=false&group=ip&ipAttacker={source_ip}"
         "&paused=true"
     )
@@ -218,13 +244,8 @@ class Scenario(ABC):
     def steps(self) -> tuple[Step, ...]:
         """Return ordered step functions for this scenario."""
 
-    def resolve_service_name(self) -> str | None:
-        try:
-            with get_client() as client:
-                health_response = client.get("/health")
-        except AppSecBlockedError, httpx.HTTPError:
-            return None
-
+    @staticmethod
+    def _extract_service_name(health_response: httpx.Response) -> str | None:
         if health_response.status_code != HTTPStatus.OK:
             return None
 
@@ -244,6 +265,14 @@ class Scenario(ABC):
         service_name = service_name.strip()
         return service_name or None
 
+    def resolve_service_name(self) -> str | None:
+        try:
+            with get_client() as client:
+                health_response = client.get("/health")
+        except AppSecBlockedError, httpx.HTTPError:
+            return None
+        return self._extract_service_name(health_response)
+
     def datadog_link(self, *, service_name: str | None) -> str | None:
         template = self.datadog_link_template
         if template is None or service_name is None:
@@ -257,13 +286,21 @@ class Scenario(ABC):
         except IndexError, KeyError, ValueError:
             return None
 
-    def execute(self) -> ScenarioRunResult:
-        service_name = self.resolve_service_name()
+    def current_source_ip(self) -> str:
+        return self.source_ip
+
+    def execute(
+        self,
+        *,
+        on_step_complete: Callable[[StepExecutionResult], None] | None = None,
+    ) -> ScenarioRunResult:
         self.before()
         try:
+            service_name = self.resolve_service_name()
             return self.execute_steps(
                 steps=self.steps(),
                 service_name=service_name,
+                on_step_complete=on_step_complete,
             )
         finally:
             self.after()
@@ -273,6 +310,7 @@ class Scenario(ABC):
         *,
         steps: tuple[Step, ...],
         service_name: str | None = None,
+        on_step_complete: Callable[[StepExecutionResult], None] | None = None,
     ) -> ScenarioRunResult:
         results: list[StepExecutionResult] = []
         for step in steps:
@@ -282,21 +320,22 @@ class Scenario(ABC):
             try:
                 summary = step()
             except AppSecBlockedError:
-                summary = blocked_by_appsec_step_summary(self.source_ip)
+                summary = blocked_by_appsec_step_summary(self.current_source_ip())
                 blocked_error = True
 
             duration_ms = int((time.perf_counter() - started_at) * 1000)
-            results.append(
-                StepExecutionResult(
-                    step_id=metadata.id,
-                    step_display_name=metadata.display_name,
-                    step_description=metadata.description,
-                    duration_ms=duration_ms,
-                    outcome=summary.outcome,
-                    summary=summary.summary,
-                    meta=summary.meta,
-                ),
+            step_result = StepExecutionResult(
+                step_id=metadata.id,
+                step_display_name=metadata.display_name,
+                step_description=metadata.description,
+                duration_ms=duration_ms,
+                outcome=summary.outcome,
+                summary=summary.summary,
+                meta=summary.meta,
             )
+            results.append(step_result)
+            if on_step_complete is not None:
+                on_step_complete(step_result)
             if blocked_error:
                 break
 
