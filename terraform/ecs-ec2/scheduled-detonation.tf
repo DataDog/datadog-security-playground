@@ -1,0 +1,61 @@
+################################################################################
+# Daily scheduled detonation of the ecs-ec2-cloud-access scenario
+#
+# The k8s playground has scenario-detonator CronJobs (deploy/); this is the
+# ECS-on-EC2 equivalent. The app task publishes hostPort 5000 on the container
+# instance, so a script running on the instance can drive the scenario through
+# the /inject shim at http://localhost:5000 - the same commands the README's
+# SSM port-forward flow sends from the attacker's machine, minus the tunnel.
+#
+# The detonation runs as a State Manager association: the SSM agent on the
+# container instance executes the document once a day. Command documents need
+# no association IAM role (only Automation documents do), and the agent
+# already has AmazonSSMManagedInstanceCore attached.
+
+variable "detonation_ref" {
+  description = "Git ref the detonate script is downloaded from. Pin it to a commit SHA for reproducible detonations; defaults to main."
+  type        = string
+  default     = "main"
+}
+
+variable "detonation_schedule" {
+  description = "Schedule expression for the daily detonation. Staggered from the EKS peirates detonator (07:00 UTC in deploy/cronjob-peirates-detonator.yaml) so the signal streams stay distinguishable."
+  type        = string
+  default     = "cron(0 10 * * ? *)"
+}
+
+resource "aws_ssm_document" "scenario_detonator" {
+  name          = "${local.cluster_name}-scenario-detonator"
+  document_type = "Command"
+
+  content = jsonencode({
+    schemaVersion = "2.2"
+    description   = "Detonate the ecs-ec2-cloud-access scenario against the local playground app task."
+    mainSteps = [
+      {
+        action = "aws:runShellScript"
+        name   = "DetonateEcsEc2CloudAccess"
+        inputs = {
+          timeoutSeconds = "900"
+          runCommand = [
+            "set -eu",
+            "curl -fsSL \"https://raw.githubusercontent.com/DataDog/datadog-security-playground/${var.detonation_ref}/scenarios/ecs-ec2-cloud-access/detonate.sh\" -o /tmp/ecs-ec2-cloud-access-detonate.sh",
+            "ECS_INJECT_ENDPOINT=http://localhost:5000 bash /tmp/ecs-ec2-cloud-access-detonate.sh",
+            "rm -f /tmp/ecs-ec2-cloud-access-detonate.sh",
+          ]
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_ssm_association" "scenario_detonator" {
+  name                = aws_ssm_document.scenario_detonator.name
+  association_name    = "${local.cluster_name}-scenario-detonator"
+  schedule_expression = var.detonation_schedule
+
+  targets {
+    key    = "InstanceIds"
+    values = [aws_instance.ecs.id]
+  }
+}
