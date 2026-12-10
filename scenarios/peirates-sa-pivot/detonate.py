@@ -12,6 +12,8 @@ import tarfile
 import tempfile
 import time
 import urllib.request
+import uuid
+from contextlib import ExitStack, contextmanager
 import lzma
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "scripts"))
@@ -151,21 +153,53 @@ def run_on_node(r, node, shcmd, timeout=180):
     return logs
 
 
-def main():
-    r = Runner.from_args(description=__doc__.splitlines()[0])
-    if r.namespace != "playground":
-        raise RuntimeError("This scenario's RBAC manifest is scoped to the playground namespace.")
+GRANT_NAME = "langflow-sa-pod-creator"
 
-    r.banner("Educational Security Simulation — Peirates SA pivot → hostPath escape",
-             warning="Use a disposable cluster with disposable worker nodes. "
-                     "Cleanup can delete existing node crontabs.")
 
-    pod, node, image = get_langflow_pod(r)
-    uid = r.pod_uid(pod)
-    r.join_key("compromised langflow pod UID", uid)
+def revoke_if_owned(r, resource, manager, created_uids):
+    result = r.kubectl("get", f"{resource}/{GRANT_NAME}", "--ignore-not-found",
+                       "--show-managed-fields", "--request-timeout=10s", "-o", "json", capture=True)
+    if result is None or not result.stdout.strip():
+        return
+    metadata = json.loads(result.stdout)["metadata"]
+    if resource in created_uids:
+        if metadata["uid"] != created_uids[resource]:
+            return
+    elif not any(field.get("manager") == manager for field in metadata.get("managedFields", [])):
+        return
+    # The API rejects the delete if someone replaces this object after the GET.
+    uri = f"/apis/rbac.authorization.k8s.io/v1/namespaces/{r.namespace}/{resource}/{GRANT_NAME}"
+    options = {"apiVersion": "v1", "kind": "DeleteOptions", "preconditions": {"uid": metadata["uid"]}}
+    r.kubectl("delete", "--raw", uri, "-f", "-", "--request-timeout=10s",
+              input=json.dumps(options), capture=True)
 
-    r.step("Over-grant the workload SA (create pods + exec)")
-    r.run(["kubectl", "apply", "-f", MANIFEST])
+
+@contextmanager
+def temporary_workload_access(r):
+    resources = ("roles", "rolebindings")
+    existing = r.kubectl("get", *(f"{kind}/{GRANT_NAME}" for kind in resources),
+                         "--ignore-not-found", "-o", "name", capture=True)
+    if existing is not None and existing.stdout.strip():
+        raise RuntimeError(f"Workload RBAC already exists; leaving it untouched: {existing.stdout.strip()}")
+
+    # Create the checked-in Role first. A conflict must stop before the binding.
+    with open(MANIFEST, encoding="utf-8") as manifest:
+        role, binding = manifest.read().split("\n---\n")
+    manager = f"playground-{uuid.uuid4().hex}"
+    created_uids = {}
+    with ExitStack() as cleanup:
+        for resource, document in zip(resources, (role, binding)):
+            # Register before the request, in case the server creates the object
+            # but the client is interrupted before receiving its UID.
+            cleanup.callback(revoke_if_owned, r, resource, manager, created_uids)
+            result = r.kubectl("create", "--field-manager", manager, "-f", "-",
+                               "-o", "jsonpath={.metadata.uid}", input=document, capture=True)
+            if result is not None and result.stdout.strip():
+                created_uids[resource] = result.stdout.strip()
+        yield
+
+
+def run_steps(r, pod, node, image):
     r.confirm()
 
     r.step("Stage the peirates release binary in the compromised pod")
@@ -237,8 +271,25 @@ spec:
             print(f"  {n}:\n{logs.strip()}\n")
     r.confirm()
 
-    r.step("Cleanup — revoke workload access and remove scenario artifacts")
-    r.run(["kubectl", "delete", "-f", MANIFEST, "--ignore-not-found"])
+
+def main():
+    r = Runner.from_args(description=__doc__.splitlines()[0])
+    if r.namespace != "playground":
+        raise RuntimeError("This scenario's RBAC manifest is scoped to the playground namespace.")
+
+    r.banner("Educational Security Simulation — Peirates SA pivot → hostPath escape",
+             warning="Use a disposable cluster with disposable worker nodes. "
+                     "Cleanup can delete existing node crontabs.")
+
+    pod, node, image = get_langflow_pod(r)
+    uid = r.pod_uid(pod)
+    r.join_key("compromised langflow pod UID", uid)
+
+    r.step("Over-grant the workload SA (create pods + exec)")
+    with temporary_workload_access(r):
+        run_steps(r, pod, node, image)
+
+    r.step("Cleanup — remove scenario artifacts")
     for n in nodes(r):
         run_on_node(r, n,
                     f"grep -q {CALLBACK_PORT} /host/etc/crontab 2>/dev/null && "

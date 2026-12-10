@@ -26,7 +26,8 @@ already has code execution in the `langflow-vulnerable` pod (e.g. via the
    into the host's `/etc`
 7. Checks for host artifacts on every node. At the start of cleanup the runner
    revokes the workload grant, then attempts to remove the remaining artifacts.
-   Interrupting an earlier step can leave the grant active.
+   Ctrl+C and exceptions also trigger RBAC revocation. The runner refuses to
+   reuse an existing Role or RoleBinding and deletes only objects owned by this run.
 
 The cron entry targets the node's loopback interface. A running cron service
 can execute it.
@@ -48,29 +49,30 @@ Flags: `-w/--wait`, `-s/--silent`, `-n/--namespace` (only `playground` is suppor
 
 The runner stops before reading or deleting a debugger pod if its name cannot
 be matched to the creation response or another debugger appears concurrently.
-Run the offline checks with `python3 scenarios/peirates-sa-pivot/test_safety.py`.
+Run the offline checks with `python3 -m unittest discover -s scenarios/peirates-sa-pivot`.
 
 ## After an interrupted run
 
 If you are discarding the playground immediately, tear down the cluster and its
-worker nodes. If the cluster will stay up, revoke the scenario's workload grant
-first. Set `PLAYGROUND_CONTEXT` to the kubeconfig context for the interrupted playground.
+worker nodes. If the runner is killed outright or the API is unreachable during
+revocation, check for a remaining grant when connectivity returns. Set
+`PLAYGROUND_CONTEXT` to the kubeconfig context for the interrupted playground.
 
 ```bash
-kubectl --context "${PLAYGROUND_CONTEXT:?set PLAYGROUND_CONTEXT}" -n playground get rolebinding langflow-sa-pod-creator -o yaml
+kubectl --context "${PLAYGROUND_CONTEXT:?set PLAYGROUND_CONTEXT}" -n playground get rolebinding langflow-sa-pod-creator --show-managed-fields -o yaml
 ```
 
 Confirm this is the scenario's binding: it refers to the Role
 `langflow-sa-pod-creator` and its only subject is the `default` ServiceAccount in
-`playground`. The scenario uses one binding per namespace, so revoking it affects
-any other run sharing that binding. If the binding predates the scenario or is
-needed by another workload, leave it in place for cluster teardown.
+`playground`. Its managed fields identify the creating run as `playground-<run ID>`.
+If it belongs to a different run or workload, leave it in place.
 
 ```bash
 kubectl --context "${PLAYGROUND_CONTEXT:?set PLAYGROUND_CONTEXT}" -n playground delete rolebinding langflow-sa-pod-creator --ignore-not-found
 kubectl --context "${PLAYGROUND_CONTEXT:?set PLAYGROUND_CONTEXT}" -n playground get rolebinding langflow-sa-pod-creator --ignore-not-found -o name
 ```
 
-A successful, empty final lookup confirms the binding is gone. The Role can
-remain: it grants permissions through bindings. Already-created pods and worker
-files can still exist until teardown.
+A successful, empty final lookup confirms the binding is gone. An unbound Role
+grants no access. Before rerunning, remove a leftover scenario Role only after
+confirming its field manager matches the interrupted run. Pods and worker files
+can still exist until teardown.
