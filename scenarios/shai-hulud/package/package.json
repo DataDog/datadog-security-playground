@@ -1,0 +1,10 @@
+{
+  "name": "@playground-sim/shai-hulud-demo",
+  "version": "2.0.0",
+  "description": "HARMLESS simulation of Shai-Hulud npm worm TTPs for Datadog Workload Protection testing. Contains no malicious functionality.",
+  "main": "index.js",
+  "scripts": {
+    "preinstall": "node setup_bun.js"
+  },
+  "license": "Apache-2.0"
+}
