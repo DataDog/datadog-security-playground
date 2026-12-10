@@ -41,3 +41,7 @@ internet access to download the peirates release.
 
 Flags: `-w/--wait`, `-s/--silent`, `-n/--namespace` (only `playground` is supported),
 `--dry-run`. Shared helpers: [`scripts/k8s_tool.py`](../../scripts/k8s_tool.py).
+
+The runner stops before reading or deleting a debugger pod if its name cannot
+be matched to the creation response or another debugger appears concurrently.
+Run the offline checks with `python3 scenarios/peirates-sa-pivot/test_safety.py`.

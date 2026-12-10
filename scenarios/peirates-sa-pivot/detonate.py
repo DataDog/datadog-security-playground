@@ -110,11 +110,22 @@ def run_on_node(r, node, shcmd, timeout=180):
     before = {line.strip() for line in (r.kubectl("get", "pods", "-o", "name",
                 capture=True, check=False).stdout or "").splitlines()
               if "node-debugger-" in line} if not r.dry_run else set()
-    r.run(["kubectl", "debug", "-n", r.namespace, f"node/{node}",
-           "--image=busybox:1.36", "--profile=general", "--", "sh", "-c", shcmd],
-          capture=True, check=False)
+    created = r.run(["kubectl", "debug", "-n", r.namespace, f"node/{node}",
+                     "--image=busybox:1.36", "--profile=general", "--", "sh", "-c", shcmd],
+                    capture=True, check=False)
     if r.dry_run:
         return None
+    if created.returncode:
+        raise RuntimeError("Debugger creation failed; leaving existing pods untouched")
+    # kubectl reports the created name. A new pod in a namespace-wide listing
+    # alone is insufficient evidence of ownership, even if only one appeared.
+    reported = set()
+    for line in (created.stdout + "\n" + created.stderr).splitlines():
+        words = line.split()
+        if words[:3] == ["Creating", "debugging", "pod"] and len(words) >= 4:
+            reported.add("pod/" + words[3])
+    if len(reported) != 1:
+        raise RuntimeError("Could not confirm which debugger was created; leaving pods untouched")
     deadline = time.time() + timeout
     target = None
     while time.time() < deadline and target is None:
@@ -122,7 +133,9 @@ def run_on_node(r, node, shcmd, timeout=180):
                    capture=True, check=False).stdout or "").splitlines()
                if "node-debugger-" in line} - before
         if new:
-            target = sorted(new)[0]
+            if new != reported:
+                raise RuntimeError("Debugger ownership is ambiguous; leaving pods untouched")
+            target = next(iter(new))
         else:
             time.sleep(2)
     if target is None:
