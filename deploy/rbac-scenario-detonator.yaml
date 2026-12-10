@@ -1,0 +1,86 @@
+# RBAC for the scheduled scenario detonator (scenario-detonator CronJobs).
+#
+# The peirates detonator (cronjob-peirates-detonator.yaml) drives
+# scenarios/k8s-peirates/detonate.py, which:
+#   - applies scenarios/k8s-peirates/manifest.yaml (the attacker pod + the
+#     deliberately over-privileged peirates-sa Role/RoleBinding/ClusterRole/
+#     ClusterRoleBinding) and deletes it again at cleanup,
+#   - kubectl-execs into the attacker pod to drive the peirates modules,
+#   - reads node IPs (kubectl get nodes) for the kubelet-probe step.
+#
+# ⚠️ This SA is deliberately high-privileged (it can create cluster-scoped
+# RBAC): it exists only so the unattended detonator can stage and tear down
+# the peirates manifest. Treat it as attack surface in its own right — if an
+# attacker can exec into a pod using it, they can escalate in the cluster.
+# Keep it in the playground namespace and never deploy it elsewhere.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scenario-detonator
+  namespace: playground
+---
+# Namespaced half: the peirates pod + RBAC objects the manifest stages.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: scenario-detonator
+  namespace: playground
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "patch", "delete"]
+  # kubectl exec into the peirates pod (the runner drives the peirates
+  # menu modules through stdin)
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  # apply/delete of manifest.yaml: peirates-sa, Role, RoleBinding
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: scenario-detonator
+  namespace: playground
+subjects:
+  - kind: ServiceAccount
+    name: scenario-detonator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: scenario-detonator
+---
+# Cluster half: manifest.yaml also stages the node-reader ClusterRole/
+# ClusterRoleBinding, and the runner reads node IPs for the kubelet probe.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: playground-scenario-detonator
+rules:
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles", "clusterrolebindings"]
+    verbs: ["create", "get", "list", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: playground-scenario-detonator
+subjects:
+  - kind: ServiceAccount
+    name: scenario-detonator
+    namespace: playground
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: playground-scenario-detonator

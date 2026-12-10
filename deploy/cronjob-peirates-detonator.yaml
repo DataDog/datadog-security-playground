@@ -1,0 +1,99 @@
+# CronJob that detonates the peirates scenario once a day.
+#
+# The peirates scenario (scenarios/k8s-peirates/detonate.py) is driven through
+# kubectl: it stages the attacker pod (bustakube/alpine-peirates) with the
+# over-privileged peirates-sa, drives the peirates modules non-interactively
+# through kubectl exec, and tears everything down again. Running it on a
+# schedule gives a recurring, realistic "offensive tool in the cluster"
+# signal stream (offensive_k8s_tool + the pod-UID joins) for demonstration
+# and detection testing.
+#
+# Requires deploy/rbac-scenario-detonator.yaml (applied first).
+#
+# Deploy with: kubectl apply -f deploy/rbac-scenario-detonator.yaml \
+#                              -f deploy/cronjob-peirates-detonator.yaml
+# Delete with: kubectl delete -f deploy/cronjob-peirates-detonator.yaml \
+#                              -f deploy/rbac-scenario-detonator.yaml
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: peirates-detonator
+  namespace: playground
+spec:
+  # Once a day at 07:00 UTC, staggered from the ECS daily detonation (10:00
+  # UTC in terraform/ecs-ec2) so the signal streams stay distinct.
+  schedule: "0 7 * * *"
+  # Prevent overlapping detonations if a previous run is still in progress
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 4
+  failedJobsHistoryLimit: 4
+  jobTemplate:
+    spec:
+      # Peirates rollout (120s) plus the module steps and cleanup
+      activeDeadlineSeconds: 900
+      # Do not retry on failure — a failed detonation should not be re-attempted
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            app: peirates-detonator
+        spec:
+          serviceAccountName: scenario-detonator
+          restartPolicy: Never
+          containers:
+            - name: scenario-detonator
+              image: docker.io/datadog/datadog-security-playground:latest
+              imagePullPolicy: Always
+              command: ["/bin/bash", "-c"]
+              args:
+                - |
+                  set -euxo pipefail
+
+                  # Install kubectl — the app image does not ship it. Resolved
+                  # from dl.k8s.io/stable.txt at run time and logged so every
+                  # job's log records the exact version used; kubectl's
+                  # one-minor skew tolerance makes this safe against cluster
+                  # upgrades.
+                  KUBECTL_VERSION="$(curl -fsSL https://dl.k8s.io/release/stable.txt)"
+                  echo "Using kubectl ${KUBECTL_VERSION}"
+                  curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+                      -o /usr/local/bin/kubectl
+                  chmod +x /usr/local/bin/kubectl
+
+                  # In-cluster kubeconfig from the mounted service-account
+                  # token. The projected token rotates, so the static copy in
+                  # the kubeconfig is only valid for the lifetime of this pod
+                  # (bounded by activeDeadlineSeconds) — acceptable for a
+                  # short-lived detonator job.
+                  SA_DIR=/var/run/secrets/kubernetes.io/serviceaccount
+                  mkdir -p /root/.kube
+                  cat > /root/.kube/config <<EOF
+                  apiVersion: v1
+                  kind: Config
+                  clusters:
+                  - name: local
+                    cluster:
+                      server: https://kubernetes.default.svc
+                      certificate-authority: ${SA_DIR}/ca.crt
+                  contexts:
+                  - name: detonator
+                    context:
+                      cluster: local
+                      user: detonator
+                      namespace: playground
+                  current-context: detonator
+                  users:
+                  - name: detonator
+                    user:
+                      token: $(cat ${SA_DIR}/token)
+                  EOF
+
+                  # Detonate the peirates scenario (silent, non-interactive)
+                  python3 /scenarios/k8s-peirates/detonate.py -s -n playground
+              resources:
+                requests:
+                  memory: "128Mi"
+                  cpu: "250m"
+                limits:
+                  memory: "512Mi"
+                  cpu: "1"
