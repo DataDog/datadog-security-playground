@@ -40,7 +40,8 @@ resource "aws_ssm_document" "scenario_detonator" {
           runCommand = [
             "set -eu",
             "curl -fsSL \"https://raw.githubusercontent.com/DataDog/datadog-security-playground/${var.detonation_ref}/scenarios/ecs-ec2-cloud-access/detonate.sh\" -o /tmp/ecs-ec2-cloud-access-detonate.sh",
-            "ECS_INJECT_ENDPOINT=http://localhost:5000 bash /tmp/ecs-ec2-cloud-access-detonate.sh",
+            "# Pin the payload downloads to the same commit as the script - the host has no git checkout, so detonate.sh would otherwise fall back to main",
+            "ECS_INJECT_ENDPOINT=http://localhost:5000 GIT_SHA=${var.detonation_ref} bash /tmp/ecs-ec2-cloud-access-detonate.sh",
             "rm -f /tmp/ecs-ec2-cloud-access-detonate.sh",
           ]
         }
