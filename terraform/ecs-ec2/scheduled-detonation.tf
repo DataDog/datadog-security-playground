@@ -12,6 +12,13 @@
 # no association IAM role (only Automation documents do), and the agent
 # already has AmazonSSMManagedInstanceCore attached.
 
+variable "enable_scheduled_detonation" {
+  description = "Create the daily scenario-detonator SSM document and association on the container instance. Opt-in, like enable_cadr_rules in the EKS stack."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "detonation_ref" {
   description = "Git ref the detonate script is downloaded from. Pin it to a commit SHA for reproducible detonations; defaults to main."
   type        = string
@@ -25,6 +32,7 @@ variable "detonation_schedule" {
 }
 
 resource "aws_ssm_document" "scenario_detonator" {
+  count         = var.enable_scheduled_detonation ? 1 : 0
   name          = "${local.cluster_name}-scenario-detonator"
   document_type = "Command"
 
@@ -51,7 +59,8 @@ resource "aws_ssm_document" "scenario_detonator" {
 }
 
 resource "aws_ssm_association" "scenario_detonator" {
-  name                = aws_ssm_document.scenario_detonator.name
+  count               = var.enable_scheduled_detonation ? 1 : 0
+  name                = aws_ssm_document.scenario_detonator[0].name
   association_name    = "${local.cluster_name}-scenario-detonator"
   schedule_expression = var.detonation_schedule
 
@@ -59,4 +68,16 @@ resource "aws_ssm_association" "scenario_detonator" {
     key    = "InstanceIds"
     values = [aws_instance.ecs.id]
   }
+}
+
+# Preserve resources created before the enable_scheduled_detonation toggle
+# existed, so enabling the variable adopts them instead of replacing them.
+moved {
+  from = aws_ssm_document.scenario_detonator
+  to   = aws_ssm_document.scenario_detonator[0]
+}
+
+moved {
+  from = aws_ssm_association.scenario_detonator
+  to   = aws_ssm_association.scenario_detonator[0]
 }
