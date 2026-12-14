@@ -20,9 +20,9 @@ metadata:
   name: peirates-detonator
   namespace: playground
 spec:
-  # Once a day at 07:00 UTC, staggered from the ECS daily detonation (10:00
-  # UTC in terraform/ecs-ec2) so the signal streams stay distinct.
-  schedule: "0 7 * * *"
+  # Every 2 hours on the hour, staggered from the ECS detonation (which runs
+  # at :30 on the same cadence) so the signal streams stay distinct.
+  schedule: "0 */2 * * *"
   # Prevent overlapping detonations if a previous run is still in progress
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 4
