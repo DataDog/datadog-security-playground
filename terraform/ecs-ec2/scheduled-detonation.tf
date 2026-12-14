@@ -19,9 +19,9 @@ variable "detonation_ref" {
 }
 
 variable "detonation_schedule" {
-  description = "Schedule expression for the daily detonation. Staggered from the EKS peirates detonator (07:00 UTC in deploy/cronjob-peirates-detonator.yaml) so the signal streams stay distinguishable."
+  description = "Schedule expression for the detonation. Every 2 hours at :30, staggered from the EKS peirates detonator (on the hour, same cadence, in deploy/cronjob-peirates-detonator.yaml) so the signal streams stay distinct."
   type        = string
-  default     = "cron(0 10 * * ? *)"
+  default     = "cron(30 */2 * * ? *)"
 }
 
 resource "aws_ssm_document" "scenario_detonator" {
