@@ -1,49 +1,49 @@
 # RBAC for the scheduled scenario detonator (scenario-detonator CronJobs).
 #
 # The peirates detonator (cronjob-peirates-detonator.yaml) drives
-# scenarios/k8s-peirates/detonate.py, which:
-#   - applies scenarios/k8s-peirates/manifest.yaml (the attacker pod + the
-#     deliberately over-privileged peirates-sa Role/RoleBinding/ClusterRole/
-#     ClusterRoleBinding) and deletes it again at cleanup,
-#   - kubectl-execs into the attacker pod to drive the peirates modules,
-#   - reads node IPs (kubectl get nodes) for the kubelet-probe step.
+# scenarios/peirates-sa-pivot/detonate.py, which:
+#   - execs into the running langflow-vulnerable pod to run the real
+#     peirates binary (staged from the official GitHub release),
+#   - creates and revokes the run-owned workload grant (the checked-in
+#     Role + RoleBinding from the scenario's manifest.yaml) with a unique
+#     field manager, deleting it again at cleanup,
+#   - spawns kubectl-debug pods on cluster nodes and reads their logs,
+#   - reads node objects for the lateral-movement steps.
 #
-# ⚠️ This SA is deliberately high-privileged (it can create cluster-scoped
-# RBAC): it exists only so the unattended detonator can stage and tear down
-# the peirates manifest. Treat it as attack surface in its own right — if an
-# attacker can exec into a pod using it, they can escalate in the cluster.
-# Keep it in the playground namespace and never deploy it elsewhere.
+# The namespaced Role below is intentionally scoped to exactly those verbs.
+# ⚠️ It can still create a privileged Role/RoleBinding (that is the point of
+# the scenario), so treat the SA as attack surface in its own right — keep it
+# in the playground namespace and never deploy it elsewhere.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: scenario-detonator
   namespace: playground
 ---
-# Namespaced half: the peirates pod + RBAC objects the manifest stages.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: scenario-detonator
   namespace: playground
 rules:
+  # Target the langflow-vulnerable pod, list pods, and spawn + reap
+  # kubectl-debug pods (node-debugger-*) on the nodes
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["create", "get", "list", "watch", "patch", "delete"]
-  # kubectl exec into the peirates pod (the runner drives the peirates
-  # menu modules through stdin)
+    verbs: ["create", "get", "list", "watch", "delete"]
+  # kubectl exec -i into the compromised pod to drive peirates
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create", "get"]
+  # kubectl logs on the debug pods
   - apiGroups: [""]
     resources: ["pods/log"]
     verbs: ["get"]
-  # apply/delete of manifest.yaml: peirates-sa, Role, RoleBinding
-  - apiGroups: [""]
-    resources: ["serviceaccounts"]
-    verbs: ["create", "get", "list", "patch", "delete"]
+  # Stage and revoke the run-owned workload grant (Role + RoleBinding
+  # langflow-sa-pod-creator) from the scenario's manifest
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles", "rolebindings"]
-    verbs: ["create", "get", "list", "patch", "delete"]
+    verbs: ["create", "get", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -58,16 +58,12 @@ roleRef:
   kind: Role
   name: scenario-detonator
 ---
-# Cluster half: manifest.yaml also stages the node-reader ClusterRole/
-# ClusterRoleBinding, and the runner reads node IPs for the kubelet probe.
+# Cluster half: node enumeration and kubectl debug read the Node objects.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: playground-scenario-detonator
 rules:
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["clusterroles", "clusterrolebindings"]
-    verbs: ["create", "get", "list", "patch", "delete"]
   - apiGroups: [""]
     resources: ["nodes"]
     verbs: ["get", "list"]

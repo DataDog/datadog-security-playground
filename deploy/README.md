@@ -27,7 +27,7 @@ kubectl apply -f deploy/cronjob-scenario-detonator.yaml
 
 ### Daily peirates detonation
 
-`cronjob-peirates-detonator.yaml` detonates the `k8s-peirates` scenario once a day. Unlike the RCE-malware detonator it drives the attack through `kubectl` (staging the attacker pod, exec-ing into it, tearing it down), so it needs the deliberately high-privileged `scenario-detonator` service account — apply the RBAC manifest first:
+`cronjob-peirates-detonator.yaml` detonates the `peirates-sa-pivot` scenario once a day. Unlike the RCE-malware detonator it drives the attack through `kubectl` (exec-ing into the running langflow-vulnerable pod, granting/revoking the run-owned workload RBAC, spawning kubectl-debug pods), so it needs the `scenario-detonator` service account — apply the RBAC manifest first:
 
 ```bash
 kubectl apply -f deploy/rbac-scenario-detonator.yaml \
@@ -40,4 +40,6 @@ kubectl logs -n playground job/peirates-detonator-<timestamp>
 
 The schedule is staggered from the ECS daily detonation (see `terraform/ecs-ec2/scheduled-detonation.tf`) so the EKS and ECS signal streams stay distinguishable.
 
-> ⚠️ The `scenario-detonator` SA can create cluster-scoped RBAC (it must, to stage the peirates manifest). It is attack surface in its own right — keep it in the playground namespace.
+> ⚠️ The `scenario-detonator` SA can create privileged RBAC in the namespace (it must, to stage the scenario's Role/RoleBinding grant). It is attack surface in its own right — keep it in the playground namespace.
+
+> ℹ️ The detonator image must contain `scenarios/peirates-sa-pivot/` — it ships with the app image built from main, but `datadog/datadog-security-playground:latest` only moves on releases. After merging scenario changes, cut a release (or dispatch `publish-image`) so `:latest` picks them up.

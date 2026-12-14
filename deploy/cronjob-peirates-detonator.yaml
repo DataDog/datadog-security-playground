@@ -1,12 +1,12 @@
-# CronJob that detonates the peirates scenario once a day.
+# CronJob that detonates the peirates SA-pivot scenario once a day.
 #
-# The peirates scenario (scenarios/k8s-peirates/detonate.py) is driven through
-# kubectl: it stages the attacker pod (bustakube/alpine-peirates) with the
-# over-privileged peirates-sa, drives the peirates modules non-interactively
-# through kubectl exec, and tears everything down again. Running it on a
-# schedule gives a recurring, realistic "offensive tool in the cluster"
-# signal stream (offensive_k8s_tool + the pod-UID joins) for demonstration
-# and detection testing.
+# The scenario (scenarios/peirates-sa-pivot/detonate.py) is driven through
+# kubectl: it execs into the running langflow-vulnerable pod, stages the real
+# peirates release binary there, grants and revokes the run-owned workload
+# RBAC (Role + RoleBinding with a unique field manager), and spawns
+# kubectl-debug pods on the nodes. Running it on a schedule gives a recurring,
+# realistic "offensive tool in the cluster" signal stream (offensive_k8s_tool
+# + the pod-UID joins) for demonstration and detection testing.
 #
 # Requires deploy/rbac-scenario-detonator.yaml (applied first).
 #
@@ -88,8 +88,8 @@ spec:
                       token: $(cat ${SA_DIR}/token)
                   EOF
 
-                  # Detonate the peirates scenario (silent, non-interactive)
-                  python3 /scenarios/k8s-peirates/detonate.py -s -n playground
+                  # Detonate the peirates SA-pivot scenario (silent, non-interactive)
+                  python3 /scenarios/peirates-sa-pivot/detonate.py -s -n playground
               resources:
                 requests:
                   memory: "128Mi"
