@@ -19,9 +19,9 @@ variable "detonation_ref" {
 }
 
 variable "detonation_schedule" {
-  description = "Schedule expression for the detonation. Every 2 hours at :30, staggered from the EKS peirates detonator (on the hour, same cadence, in deploy/cronjob-peirates-detonator.yaml) so the signal streams stay distinct."
+  description = "Schedule expression for the detonation. Every 2 hours on the hour, staggered from the EKS peirates detonator (same cadence at :30, in deploy/cronjob-peirates-detonator.yaml) so the signal streams stay distinct. Note: SSM associations only accept a restricted cron subset - on-the-hour hours and day-of-week/day-of-month forms."
   type        = string
-  default     = "cron(30 */2 * * ? *)"
+  default     = "cron(0 0 0/2 1/1 * ? *)"
 }
 
 resource "aws_ssm_document" "scenario_detonator" {
