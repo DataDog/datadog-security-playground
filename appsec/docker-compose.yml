@@ -9,6 +9,9 @@ x-test_api_common: &test_api_common
     DD_ENV: ${DD_ENV:-${USER}}
 
     DD_APPSEC_ENABLED: "true"
+    DD_TRACE_CLIENT_IP_HEADER: x-forwarded-for
+    DD_REMOTE_CONFIGURATION_ENABLED: "true"
+    DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS: "5"
   depends_on:
     - datadog-agent
   ports:
@@ -24,6 +27,8 @@ services:
       DD_SITE: ${DD_SITE:-datadoghq.com}
       DD_ENV: ${DD_ENV:-${USER}}
       DD_APM_NON_LOCAL_TRAFFIC: "true"
+      DD_REMOTE_CONFIGURATION_ENABLED: "true"
+      DD_REMOTE_CONFIGURATION_REFRESH_INTERVAL: 5s
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /proc:/host/proc:ro
@@ -50,6 +55,8 @@ services:
       dockerfile: Dockerfile
     environment:
       DD_SITE: ${DD_SITE:-datadoghq.com}
+      DD_API_KEY: ${DD_API_KEY:-}
+      DD_APP_KEY: ${DD_APP_KEY:-}
       DOGFOODING_TEST_API_BASE_URL: http://appsec-test-api:8000/
       DOGFOODING_WEB_HOST: 0.0.0.0
       DOGFOODING_WEB_PORT: "8080"

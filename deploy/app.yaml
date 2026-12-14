@@ -27,6 +27,10 @@ spec:
               value: "true"
             - name: DD_APPSEC_SCA_ENABLED
               value: "true"
+            - name: DD_TRACE_CLIENT_IP_HEADER
+              value: "x-forwarded-for"
+            - name: DD_REMOTE_CONFIG_POLL_INTERVAL_SECONDS
+              value: "5"
             - name: DD_AGENT_HOST
               valueFrom:
                 fieldRef:

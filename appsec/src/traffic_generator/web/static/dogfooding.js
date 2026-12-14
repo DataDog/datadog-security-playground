@@ -35,6 +35,7 @@ const summaryActionNodes = Array.from(
 )
 
 const runningScenarios = new Set()
+const RUN_POLL_INTERVAL_MS = 2000
 
 function scenarioStepPrefix(scenarioName) {
   return `${scenarioName}::`
@@ -128,6 +129,7 @@ function renderInlineStepMessage(stepKey, step, datadogLink) {
     return
   }
 
+  const isSuccess = step.outcome === "success"
   const hasUnblockLink =
     typeof step.unblock_link === "string" && step.unblock_link.length > 0
   const hasDatadogLink =
@@ -136,10 +138,16 @@ function renderInlineStepMessage(stepKey, step, datadogLink) {
   node.replaceChildren()
   node.className = "step-inline-message"
   if (hasUnblockLink) {
-    node.classList.add("step-inline-message-blocked")
+    node.classList.add(
+      isSuccess ? "step-inline-message-success" : "step-inline-message-blocked",
+    )
   }
 
-  if (step.outcome !== "success" && typeof step.summary === "string" && step.summary) {
+  if (
+    typeof step.summary === "string" &&
+    step.summary &&
+    (!isSuccess || hasUnblockLink)
+  ) {
     const summaryText = document.createElement("span")
     summaryText.textContent = step.summary
     node.appendChild(summaryText)
@@ -342,6 +350,32 @@ function statusMessageForOutcome(outcome, stepResultsLength) {
   return "Needs attention. Review steps."
 }
 
+function delay(ms) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms)
+  })
+}
+
+async function fetchJson(url, options) {
+  const response = await fetch(url, options)
+  let payload = null
+  try {
+    payload = await response.json()
+  } catch {
+    payload = null
+  }
+
+  if (!response.ok) {
+    const detail =
+      payload && typeof payload.detail === "string"
+        ? payload.detail
+        : `HTTP ${response.status}`
+    throw new Error(detail)
+  }
+
+  return payload
+}
+
 async function runScenario(scenarioName, button) {
   if (runningScenarios.has(scenarioName)) {
     return
@@ -354,33 +388,57 @@ async function runScenario(scenarioName, button) {
   setStatus(scenarioName, "Running...", "running")
 
   try {
-    const response = await fetch(
-      `/dogfooding/api/scenarios/${encodeURIComponent(scenarioName)}/run`,
+    const started = await fetchJson(
+      `/dogfooding/api/scenarios/${encodeURIComponent(scenarioName)}/runs`,
       {
         method: "POST",
       },
     )
 
-    let payload = null
-    try {
-      payload = await response.json()
-    } catch {
-      payload = null
+    const runId = started && typeof started.run_id === "string" ? started.run_id : ""
+    if (!runId) {
+      throw new Error("Missing run_id from scenario start response")
     }
 
-    if (!response.ok) {
-      const detail =
-        payload && typeof payload.detail === "string"
-          ? payload.detail
-          : `HTTP ${response.status}`
-      throw new Error(detail)
+    let payload = started
+    while (payload.status === "running") {
+      if (Array.isArray(payload.step_results) && payload.step_results.length > 0) {
+        for (const step of payload.step_results) {
+          renderInlineStepResult(scenarioName, step, payload.datadog_link)
+        }
+        setStatus(
+          scenarioName,
+          `Running... (${payload.step_results.length} completed)`,
+          "running",
+        )
+      }
+
+      await delay(RUN_POLL_INTERVAL_MS)
+      payload = await fetchJson(
+        `/dogfooding/api/runs/${encodeURIComponent(runId)}`,
+        {
+          method: "GET",
+        },
+      )
     }
 
-    renderStepResults(scenarioName, payload.step_results, payload.datadog_link)
+    if (payload.status === "failed") {
+      const errorMessage =
+        typeof payload.error === "string" && payload.error
+          ? payload.error
+          : "Scenario execution failed"
+      throw new Error(errorMessage)
+    }
+
+    const stepResults = Array.isArray(payload.step_results)
+      ? payload.step_results
+      : []
+    const outcome = payload.outcome === "failure" ? "failure" : "success"
+    renderStepResults(scenarioName, stepResults, payload.datadog_link)
     setStatus(
       scenarioName,
-      statusMessageForOutcome(payload.outcome, payload.step_results.length),
-      payload.outcome,
+      statusMessageForOutcome(outcome, stepResults.length),
+      outcome,
     )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

@@ -512,6 +512,15 @@ body::before {
   font-weight: 600;
 }
 
+.step-inline-message-success {
+  color: var(--dd-ink-500);
+  font-weight: 500;
+}
+
+.step-inline-message-success .step-inline-unblock-button {
+  background: var(--dd-ink-700);
+}
+
 .step-inline-message a {
   color: var(--dd-cobalt);
   font-weight: 700;
