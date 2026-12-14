@@ -20,9 +20,10 @@ metadata:
   name: peirates-detonator
   namespace: playground
 spec:
-  # Every 2 hours on the hour, staggered from the ECS detonation (which runs
-  # at :30 on the same cadence) so the signal streams stay distinct.
-  schedule: "0 */2 * * *"
+  # Every 2 hours at :30. Staggered from the ECS detonation, which runs on
+  # the hour at the same cadence (SSM associations only accept on-the-hour
+  # cron expressions), so the signal streams stay distinct.
+  schedule: "30 */2 * * *"
   # Prevent overlapping detonations if a previous run is still in progress
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 4

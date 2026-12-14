@@ -27,7 +27,7 @@ kubectl apply -f deploy/cronjob-scenario-detonator.yaml
 
 ### Scheduled peirates detonation (every 2 hours)
 
-`cronjob-peirates-detonator.yaml` detonates the `peirates-sa-pivot` scenario every 2 hours (staggered from the ECS detonation). Unlike the RCE-malware detonator it drives the attack through `kubectl` (exec-ing into the running langflow-vulnerable pod, granting/revoking the run-owned workload RBAC, spawning kubectl-debug pods), so it needs the `scenario-detonator` service account — apply the RBAC manifest first:
+`cronjob-peirates-detonator.yaml` detonates the `peirates-sa-pivot` scenario every 2 hours (staggered from the ECS detonation, which runs on the hour — SSM associations only accept on-the-hour crons). Unlike the RCE-malware detonator it drives the attack through `kubectl` (exec-ing into the running langflow-vulnerable pod, granting/revoking the run-owned workload RBAC, spawning kubectl-debug pods), so it needs the `scenario-detonator` service account — apply the RBAC manifest first:
 
 ```bash
 kubectl apply -f deploy/rbac-scenario-detonator.yaml \
