@@ -43,6 +43,12 @@ variable "datadog_site" {
   default     = "datadoghq.com"
 }
 
+variable "datadog_forwarder_version" {
+  description = "Datadog Forwarder (Lambda) version deployed by the CloudFormation template, used by both the CloudTrail and the EKS-audit forwarders"
+  type        = string
+  default     = "5.4.16"
+}
+
 variable "datadog_app_key" {
   description = "Datadog application key used to manage or remove the optional CADR rules (permissions listed in the README)"
   type        = string
