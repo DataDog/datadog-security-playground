@@ -13,18 +13,28 @@ already has code execution in the `langflow-vulnerable` pod (e.g. via the
    `get/list/create/delete` + `pods/exec` permissions (`manifest.yaml`)
 2. Stages the official peirates release binary into the pod
 3. `list-secrets` — denied (secrets permissions are never granted)
-4. Outbound connect to port 22 on a node — together with the peirates exec
+4. Denied-endpoint spray — the pod's own SA token reads a spread of resource
+   endpoints it has no permissions for (secrets, configmaps, deployments,
+   roles, nodes, …). Past ~10 distinct denied endpoints per user in 5 minutes
+   this trips the default Cloud SIEM rule "A Kubernetes user attempted to
+   perform a high number of actions that were denied", whose signal carries
+   `usr.extra.authentication.kubernetes.io/pod-uid` — the pod UID — the
+   cross-product correlation key that bumps this pod's Workload Protection
+   signals (offensive tool execution, lateral movement chain). Custom rules
+   do not qualify as correlation evidence, which is why the spray targets the
+   default rule's distinct-endpoint threshold.
+5. Outbound connect to port 22 on a node — together with the peirates exec
    (and under the same kubectl-exec session correlation key) this fires the
    `reconnaissance_and_access` lateral movement correlation
    (`offensive_k8s_tool` + `ssh_outbound_connection`)
-5. `attack-pod-hostpath-mount` — the SA creates a hostPath pod mounting the
+6. `attack-pod-hostpath-mount` — the SA creates a hostPath pod mounting the
    node root, appends a reverse-shell cron line to the host `/etc/crontab`,
    deletes the pod
-6. A second hostPath pod (via peirates' embedded kubectl, running as a different
+7. A second hostPath pod (via peirates' embedded kubectl, running as a different
    SA — `playground-sa` — so the audit events show the workload SA creating a
    pod with another identity) writes a marker file (`/etc/PWNED-BY-PEIRATES`)
    into the host's `/etc`
-7. Checks for host artifacts on every node. At the start of cleanup the runner
+8. Checks for host artifacts on every node. At the start of cleanup the runner
    revokes the workload grant, then attempts to remove the remaining artifacts.
    Ctrl+C and exceptions also trigger RBAC revocation. The runner refuses to
    reuse an existing Role or RoleBinding and deletes only objects owned by this run.
