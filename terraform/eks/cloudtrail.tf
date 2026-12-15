@@ -20,9 +20,9 @@ locals {
   cloudtrail_trail_name     = "${local.cluster_name}-trail"
   cloudtrail_forwarder_name = "security-playground-forwarder-${random_string.suffix.result}"
 
-  # The Forwarder serves CloudTrail (cloudtrail.tf) and the EKS audit log group
-  # (audit-logs.tf): create it when either is enabled.
-  forwarder_enabled = var.enable_cloudtrail || var.enable_eks_audit_logs_to_datadog
+  # This Forwarder serves CloudTrail only. The EKS audit log group gets its
+  # own dedicated Forwarder in audit-logs.tf (source override, see there).
+  forwarder_enabled = var.enable_cloudtrail
 
   # Built from known parts so the bucket policy can reference the trail without a
   # dependency cycle (the trail needs the bucket policy to exist before it starts).
@@ -146,7 +146,7 @@ resource "aws_cloudformation_stack" "forwarder" {
   count = local.forwarder_enabled ? 1 : 0
 
   name         = local.cloudtrail_forwarder_name
-  template_url = "https://datadog-cloudformation-template.s3.amazonaws.com/aws/forwarder/5.4.16.yaml"
+  template_url = "https://datadog-cloudformation-template.s3.amazonaws.com/aws/forwarder/${var.datadog_forwarder_version}.yaml"
 
   capabilities = ["CAPABILITY_IAM"]
 
