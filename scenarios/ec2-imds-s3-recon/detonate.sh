@@ -91,12 +91,33 @@ step "S3 access attempt — ListBuckets, denied by design (Cloud SIEM: 8b7-d38-7
 # The instance role has no S3 permissions: the ListBuckets call fails with
 # AccessDenied and lands in CloudTrail attributed to the instance-profile
 # session (session name = the instance ID, matching the rule's i-* pattern).
+# Fires the default rule "An EC2 instance attempted to enumerate S3 bucket"
+# (LOW - the S3-involving counterpart signal).
 aws s3 ls 2>&1 | head -2
+
+# ----------------------------------------------------------------------------
+step "Lateral movement — EC2 launch attempts with the stolen creds (8 regions, all fail)"
+# The same pattern the ECS cloud-access scenario uses: Xlarge run-instances
+# attempts across 8 regions with an invalid AMI. The instance role has no EC2
+# permissions, so every attempt fails with AccessDenied - and the >7-region
+# spray fires the DEFAULT "Attempt to create Xlarge EC2 instances in multiple
+# AWS regions" rule (9se-vfn-l2f, HIGH) attributed to the stolen
+# instance-profile access key (userIdentity.accessKeyId). That signal is the
+# qualifying cross-product counterpart: the runtime Lateral movement attack
+# chain carries evt.variables.host_aws_access_key_ids (the agent-stamped
+# stolen keys), and the HOST_AWS_ACCESS_KEY_IDS keyspace joins the two.
+for region in eu-west-1 eu-west-2 eu-west-3 us-east-1 us-east-2 us-west-1 us-west-2 ap-southeast-1; do
+    aws ec2 run-instances \
+        --image-id ami-000000000000000000 \
+        --instance-type t3.xlarge \
+        --count 1 \
+        --region "$region" 2>&1 | head -1
+done
 
 # ----------------------------------------------------------------------------
 step "Cleanup"
 rm -f /tmp/imds-creds.env
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 
-printf '%b\n' "${YELLOW}Correlate in CloudTrail: the ListBuckets AccessDenied is attributed to the instance profile (session name i-*).${NC}"
+printf '%b\n' "${YELLOW}Correlate in CloudTrail: the ListBuckets AccessDenied and the multi-region RunInstances failures are attributed to the instance profile (session name i-*).${NC}"
 printf '%b\n' "${GREEN}Detonation completed. Check Workload Protection signals and the Cloud SIEM signal 'An EC2 instance attempted to enumerate S3 bucket'.${NC}"
