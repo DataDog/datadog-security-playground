@@ -42,4 +42,35 @@ The schedule is staggered from the ECS daily detonation (see `terraform/ecs-ec2/
 
 > ⚠️ The `scenario-detonator` SA can create privileged RBAC in the namespace (it must, to stage the scenario's Role/RoleBinding grant). It is attack surface in its own right — keep it in the playground namespace.
 
-> ℹ️ The detonator image must contain `scenarios/peirates-sa-pivot/` — it ships with the app image built from main, but `datadog/datadog-security-playground:latest` only moves on releases. After merging scenario changes, cut a release (or dispatch `publish-image`) so `:latest` picks them up.
+#### Testing scenario changes before a release
+
+Scenario changes only reach the scheduled detonations when the app image is
+rebuilt — `datadog/datadog-security-playground:latest` moves on releases, not
+on merges. To test a branch end-to-end, build the image from the branch and
+push it to the playground ECR repo, then point the CronJob at it:
+
+```bash
+SHA=$(git rev-parse HEAD)   # the branch to test, checked out locally
+TAG=042128958095.dkr.ecr.us-west-1.amazonaws.com/security-playground/detonator:peirates-test
+
+# On any docker-capable host with ECR push access. The ECS container instance
+# works (it has docker but no AWS CLI — fetch the ECR login token on a machine
+# that has one and pipe it over):
+mkdir spg && cd spg
+curl -fsSL "https://github.com/DataDog/datadog-security-playground/archive/${SHA}.tar.gz" \
+    | tar xz --strip-components=1
+docker build -f app/Dockerfile --build-arg GIT_SHA="${SHA}" -t "${TAG}" .
+aws ecr get-login-password --region us-west-1 \
+    | docker login --username AWS --password-stdin 042128958095.dkr.ecr.us-west-1.amazonaws.com
+docker push "${TAG}"
+
+# Point the live CronJob at the test image. imagePullPolicy: Always means the
+# next scheduled run pulls the new push — no rollout needed. To patch:
+kubectl -n playground patch cronjob peirates-detonator --type merge \
+    -p "{\"spec\":{\"jobTemplate\":{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"scenario-detonator\",\"image\":\"${TAG}\"}]}}}}}}"
+```
+
+The cluster currently runs this ECR test image (`detonator:peirates-test`,
+built from the PR branch) because `datadog/datadog-security-playground:latest`
+predates the peirates scenario. Once a release ships `:latest` with the
+scenario, revert the live CronJob to the manifest's public image.
