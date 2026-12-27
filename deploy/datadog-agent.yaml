@@ -36,6 +36,10 @@ datadog:
             dotnet: "3"
             ruby: "2"
 
+  logs:
+    enabled: true
+    containerCollectAll: true
+
   sbom:
     containerImage:
       enabled: true

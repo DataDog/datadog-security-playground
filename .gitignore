@@ -4,6 +4,7 @@
 *.tfstate
 *.tfstate.*
 .terraform.lock.hcl
+terraform/aks/kubeconfig.yaml
 
 # python
 __pycache__/
