@@ -57,9 +57,9 @@ a managed identity bearer token from the Azure IMDS endpoint \
 The script will attempt (and fail) to create expensive VMs across multiple \
 Azure regions, generating Azure Activity Log events that can be investigated.\033[0m
 
-${PURPLE}For this scenario to generate cloud credential signals, the AKS node pool \
-must have a managed identity assigned (configured automatically by the \
-terraform/aks deployment).\033[0m
+${PURPLE}For this scenario to generate cloud credential signals, the AKS nodes \
+must have a managed identity, or the pod must use Azure Workload Identity \
+(both are configured by the terraform/aks deployment).\033[0m
 EOF
 wait_for_confirmation
 inject "./cloud-access-azure.sh"

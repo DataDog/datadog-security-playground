@@ -227,7 +227,7 @@ The AKS module uses [Azure Workload Identity](https://azure.github.io/azure-work
 | Pod label required | No | `azure.workload.identity/use: "true"` |
 | IAM primitive | AWS IAM Role | Azure User-Assigned Managed Identity |
 
-The `cloud-access-azure` scenario demonstrates token theft via the Azure IMDS endpoint, which is the AKS equivalent of the AWS `cloud-access` scenario.
+The `cloud-access-azure` scenario demonstrates token theft via the Azure IMDS endpoint (falling back to the pod's Workload Identity token), which is the AKS equivalent of the AWS `cloud-access` scenario.
 
 ## Cleanup
 

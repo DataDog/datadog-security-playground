@@ -110,48 +110,76 @@ resource "helm_release" "datadog_agent" {
     name  = "datadog.site"
     value = var.datadog_site
   }
-  # Override cluster name so AKS and EKS deployments appear separately in Datadog.
-  # On AKS the agent auto-discovers the cluster name from Azure metadata; we must
-  # inject DD_CLUSTER_NAME explicitly to override it. datadog.clusterName alone is
-  # not sufficient on managed AKS clusters.
   set {
     name  = "datadog.clusterName"
     value = var.datadog_cluster_name
   }
-  set {
-    name  = "datadog.env[5].name"
-    value = "DD_CLUSTER_NAME"
-  }
-  set {
-    name  = "datadog.env[5].value"
-    value = var.datadog_cluster_name
-  }
 
   values = [
-    file("${path.module}/../../deploy/datadog-agent.yaml")
+    file("${path.module}/../../deploy/datadog-agent.yaml"),
+    yamlencode({
+      datadog = {
+        env = local.datadog_agent_env
+      }
+      # Use the same stable Agent as the EKS module, not the shared dev build.
+      agents = {
+        image = {
+          repository    = "gcr.io/datadoghq/agent"
+          tag           = "7.85.0"
+          doNotCheckTag = false
+        }
+      }
+      clusterAgent = {
+        image = {
+          repository = "gcr.io/datadoghq/cluster-agent"
+          tag        = "7.85.0"
+        }
+      }
+    }),
   ]
 }
 
-# Write cluster kubeconfig to a temp file so local-exec can use it
-resource "local_sensitive_file" "kubeconfig" {
-  content         = azurerm_kubernetes_cluster.playground.kube_config_raw
-  filename        = "${path.module}/kubeconfig.yaml"
-  file_permission = "0600"
+locals {
+  # On AKS the Agent discovers the cluster name from Azure metadata, and
+  # datadog.clusterName alone does not override it, so DD_CLUSTER_NAME is set
+  # too. Helm replaces lists, so this is the whole shared list with that entry
+  # swapped by name.
+  datadog_agent_env = concat(
+    [
+      for e in yamldecode(file("${path.module}/../../deploy/datadog-agent.yaml")).datadog.env :
+      e if e.name != "DD_CLUSTER_NAME"
+    ],
+    [{ name = "DD_CLUSTER_NAME", value = var.datadog_cluster_name }],
+  )
+
+  playground_app = yamldecode(file("${path.module}/../../deploy/app.yaml"))
 }
 
-# Deploy playground app — app.yaml is multi-document so we use kubectl apply
-# rather than kubernetes_manifest (which only handles single-document YAML).
-resource "null_resource" "playground_app" {
-  depends_on = [kubernetes_namespace.playground, helm_release.datadog_agent, local_sensitive_file.kubeconfig]
+# Deploy the playground app from the shared manifest, running as the Workload
+# Identity service account. The label makes the AKS webhook inject
+# AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_FEDERATED_TOKEN_FILE.
+resource "kubernetes_manifest" "playground_app" {
+  depends_on = [
+    kubernetes_service_account.playground,
+    helm_release.datadog_agent,
+    azurerm_federated_identity_credential.playground,
+  ]
 
-  provisioner "local-exec" {
-    command = "kubectl apply -f ${path.module}/../../deploy/app.yaml"
-    environment = {
-      KUBECONFIG = local_sensitive_file.kubeconfig.filename
-    }
-  }
-
-  triggers = {
-    app_yaml_hash = filemd5("${path.module}/../../deploy/app.yaml")
-  }
+  manifest = merge(local.playground_app, {
+    metadata = merge(local.playground_app.metadata, {
+      namespace = kubernetes_namespace.playground.metadata[0].name
+    })
+    spec = merge(local.playground_app.spec, {
+      template = merge(local.playground_app.spec.template, {
+        metadata = merge(local.playground_app.spec.template.metadata, {
+          labels = merge(local.playground_app.spec.template.metadata.labels, {
+            "azure.workload.identity/use" = "true"
+          })
+        })
+        spec = merge(local.playground_app.spec.template.spec, {
+          serviceAccountName = var.service_account_name
+        })
+      })
+    })
+  })
 }

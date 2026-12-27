@@ -86,7 +86,7 @@ resource "azurerm_kubernetes_cluster" "playground" {
   monitor_metrics {}
 
   network_profile {
-    network_plugin = "azure"
+    network_plugin    = "azure"
     load_balancer_sku = "standard"
     # Explicit service CIDR avoids overlap with VNet address space (10.0.0.0/16)
     service_cidr   = "10.96.0.0/16"

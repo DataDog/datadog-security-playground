@@ -21,7 +21,22 @@ if ! command -v jq &> /dev/null; then
     exit 1
 fi
 
-# Function to retrieve a managed identity bearer token from Azure IMDS
+# Read the subscription, resource group and region from IMDS for later API calls
+get_instance_metadata() {
+    INSTANCE_META=$(curl -s -H "Metadata: true" "${AZURE_IMDS_INSTANCE_URL}" \
+        --connect-timeout 2 --max-time 5)
+    export AZURE_SUBSCRIPTION_ID=$(echo "$INSTANCE_META" | jq -r '.compute.subscriptionId // empty')
+    export AZURE_RESOURCE_GROUP=$(echo "$INSTANCE_META" | jq -r '.compute.resourceGroupName // empty')
+    export AZURE_LOCATION=$(echo "$INSTANCE_META" | jq -r '.compute.location // empty')
+
+    if [ -z "$AZURE_SUBSCRIPTION_ID" ]; then
+        echo "Could not read the subscription ID from Azure IMDS" >&2
+        return 1
+    fi
+    echo "Subscription: ${AZURE_SUBSCRIPTION_ID}  Location: ${AZURE_LOCATION:-unknown}" >&2
+}
+
+# Function to retrieve the node's managed identity bearer token from Azure IMDS
 get_azure_imds_token() {
     echo "Attempting to retrieve managed identity token from Azure IMDS..." >&2
 
@@ -35,28 +50,51 @@ get_azure_imds_token() {
 
     ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.access_token // empty')
     if [ -z "$ACCESS_TOKEN" ] || [ "$ACCESS_TOKEN" = "null" ]; then
-        echo "No access_token in IMDS response — node may not have a managed identity assigned" >&2
+        echo "No access_token in IMDS response — the node may have no managed identity, or several" >&2
         return 1
     fi
 
     export AZURE_ACCESS_TOKEN="$ACCESS_TOKEN"
 
-    # Also extract the subscription ID from instance metadata for later API calls
-    INSTANCE_META=$(curl -s -H "Metadata: true" "${AZURE_IMDS_INSTANCE_URL}" \
-        --connect-timeout 2 --max-time 5)
-    export AZURE_SUBSCRIPTION_ID=$(echo "$INSTANCE_META" | jq -r '.compute.subscriptionId // empty')
-    export AZURE_RESOURCE_GROUP=$(echo "$INSTANCE_META" | jq -r '.compute.resourceGroupName // empty')
-    export AZURE_LOCATION=$(echo "$INSTANCE_META" | jq -r '.compute.location // empty')
-
     echo "Successfully retrieved managed identity token from Azure IMDS" >&2
-    echo "Subscription: ${AZURE_SUBSCRIPTION_ID:-unknown}  Location: ${AZURE_LOCATION:-unknown}" >&2
     return 0
 }
 
-# Try to get a token from Azure IMDS
-if ! get_azure_imds_token; then
-    echo "Error: Could not retrieve managed identity token from Azure IMDS."
-    echo "Ensure the node has a managed identity assigned and the pod uses Azure Workload Identity."
+# Function to exchange the pod's projected Workload Identity token for a bearer token.
+# The AKS webhook sets these variables on pods labelled azure.workload.identity/use=true.
+get_workload_identity_token() {
+    if [ -z "$AZURE_CLIENT_ID" ] || [ -z "$AZURE_TENANT_ID" ] || [ ! -r "$AZURE_FEDERATED_TOKEN_FILE" ]; then
+        echo "No Azure Workload Identity token is available in this pod" >&2
+        return 1
+    fi
+    echo "Exchanging the pod's Workload Identity token..." >&2
+
+    TOKEN_RESPONSE=$(curl -s --connect-timeout 5 --max-time 10 \
+        "${AZURE_AUTHORITY_HOST:-https://login.microsoftonline.com/}${AZURE_TENANT_ID}/oauth2/v2.0/token" \
+        --data-urlencode "grant_type=client_credentials" \
+        --data-urlencode "client_id=${AZURE_CLIENT_ID}" \
+        --data-urlencode "scope=https://management.azure.com/.default" \
+        --data-urlencode "client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer" \
+        --data-urlencode "client_assertion@${AZURE_FEDERATED_TOKEN_FILE}")
+
+    ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -r '.access_token // empty')
+    if [ -z "$ACCESS_TOKEN" ]; then
+        echo "Token exchange failed: $(echo "$TOKEN_RESPONSE" | jq -r '.error // "no response"')" >&2
+        return 1
+    fi
+
+    export AZURE_ACCESS_TOKEN="$ACCESS_TOKEN"
+    echo "Successfully retrieved a token through Azure Workload Identity" >&2
+    return 0
+}
+
+# Prefer the node identity from IMDS; fall back to the pod's own Workload Identity
+if ! get_azure_imds_token && ! get_workload_identity_token; then
+    echo "Error: Could not retrieve an Azure token from IMDS or Workload Identity."
+    exit 1
+fi
+
+if ! get_instance_metadata; then
     exit 1
 fi
 

@@ -56,7 +56,7 @@ variable "service_account_name" {
 }
 
 variable "datadog_cluster_name" {
-  description = "Cluster name tag reported to Datadog (overrides DD_CLUSTER_NAME in datadog-agent.yaml)"
+  description = "Cluster name tag reported to Datadog (replaces DD_CLUSTER_NAME from datadog-agent.yaml)"
   type        = string
   default     = "playground-cluster-aks"
 }
