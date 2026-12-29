@@ -23,10 +23,16 @@ COPY \
 # awscli:   AWS API calls (ec2 run-instances) in rce-malware/cloud-access
 # dnsutils: dig to mining pools in rce-malware/payload
 # procps:   pkill for cleanup in rce-malware
+# nodejs, npm: install the compromised package in shai-hulud
 RUN apt update && apt install -y \
-    sudo curl jq awscli dnsutils procps
+    sudo curl jq awscli dnsutils procps nodejs npm
 RUN \
     echo "www-data ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+
+# shai-hulud: FAKE credentials the simulated payload steals. Baked in at build time so
+# planting them doesn't produce credential-access events of its own at runtime.
+RUN \
+    cp -r /scenarios/shai-hulud/fakehome/. /root/ && chmod 600 /root/.ssh/id_rsa
 
 #
 # Atomic Red Team
